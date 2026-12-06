@@ -114,6 +114,10 @@ if(LOCKSTEP_BUILD_APPS)
     add_executable(lockstep_replay apps/lockstep_replay.cpp)
     target_link_libraries(lockstep_replay PRIVATE lockstep_core)
     set_target_warnings(lockstep_replay)
+
+    include(GNUInstallDirs)
+    install(TARGETS lockstep_exchange lockstep_client lockstep_demo lockstep_replay
+        RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 endif()
 
 # Tests
