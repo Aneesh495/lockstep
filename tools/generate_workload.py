@@ -41,7 +41,7 @@ def generate_workload(
 ) -> Tuple[List[Command], dict]:
     """Generate deterministic workload with given probabilities."""
     
-    random.seed(seed)
+    rng = random.Random(seed)
     
     commands = []
     active_orders: List[int] = []
@@ -57,15 +57,15 @@ def generate_workload(
     }
     
     for _ in range(num_commands):
-        r = random.random()
+        r = rng.random()
         
         if r < new_prob or not active_orders:
             # New resting GTC
             order = Order(
                 order_id=next_order_id,
-                side=random.choice(['B', 'S']),
-                price=100 + random.randint(0, 99),
-                quantity=10 + random.randint(0, 99),
+                side=rng.choice(['B', 'S']),
+                price=100 + rng.randint(0, 99),
+                quantity=10 + rng.randint(0, 99),
                 tif='GTC',
             )
             next_order_id += 1
@@ -75,7 +75,7 @@ def generate_workload(
             
         elif r < new_prob + cancel_prob:
             # Cancel
-            idx = random.randint(0, len(active_orders) - 1)
+            idx = rng.randint(0, len(active_orders) - 1)
             order_id = active_orders.pop(idx)
             order = Order(order_id=order_id, side='B', price=0, quantity=0, tif='GTC')
             commands.append(Command('cancel', order))
@@ -83,7 +83,7 @@ def generate_workload(
             
         elif r < new_prob + cancel_prob + replace_prob:
             # Replace
-            idx = random.randint(0, len(active_orders) - 1)
+            idx = rng.randint(0, len(active_orders) - 1)
             old_order_id = active_orders[idx]
             new_order_id = next_order_id
             next_order_id += 1
@@ -100,20 +100,20 @@ def generate_workload(
                 'replace',
                 order,
                 old_order_id=old_order_id,
-                new_price=100 + random.randint(0, 99),
-                new_quantity=10 + random.randint(0, 99),
+                new_price=100 + rng.randint(0, 99),
+                new_quantity=10 + rng.randint(0, 99),
             ))
             counts['replace'] += 1
             
         elif r < new_prob + cancel_prob + replace_prob + marketable_prob:
             # Marketable limit
-            side = random.choice(['B', 'S'])
+            side = rng.choice(['B', 'S'])
             price = 200 if side == 'B' else 100
             order = Order(
                 order_id=next_order_id,
                 side=side,
                 price=price,
-                quantity=10 + random.randint(0, 99),
+                quantity=10 + rng.randint(0, 99),
                 tif='GTC',
             )
             next_order_id += 1
@@ -124,9 +124,9 @@ def generate_workload(
             # IOC
             order = Order(
                 order_id=next_order_id,
-                side=random.choice(['B', 'S']),
+                side=rng.choice(['B', 'S']),
                 price=150,
-                quantity=10 + random.randint(0, 99),
+                quantity=10 + rng.randint(0, 99),
                 tif='IOC',
             )
             next_order_id += 1
@@ -137,9 +137,9 @@ def generate_workload(
             # FOK
             order = Order(
                 order_id=next_order_id,
-                side=random.choice(['B', 'S']),
+                side=rng.choice(['B', 'S']),
                 price=150,
-                quantity=10 + random.randint(0, 99),
+                quantity=10 + rng.randint(0, 99),
                 tif='FOK',
             )
             next_order_id += 1
