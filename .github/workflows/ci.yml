@@ -40,6 +40,21 @@ jobs:
           make test CMAKE_FLAGS='-DCMAKE_CXX_COMPILER=${{ matrix.compiler }}' 2>&1 | tee artifacts/ci/test.log
           python3 tools/check_headers.py --compiler '${{ matrix.compiler }}' 2>&1 | tee artifacts/ci/headers.log
           make demo 2>&1 | tee artifacts/ci/demo.log
+      - name: Smoke-test the detached installed applications
+        shell: bash
+        run: |
+          set -euo pipefail
+          prefix=$(mktemp -d "$RUNNER_TEMP/lockstep-install.XXXXXX")
+          work=$(mktemp -d "$RUNNER_TEMP/lockstep-smoke.XXXXXX")
+          cmake --install build --prefix "$prefix"
+          for app in lockstep_exchange lockstep_client lockstep_demo lockstep_replay; do
+            test -x "$prefix/bin/$app" || { echo "Missing installed executable: $app" >&2; exit 1; }
+          done
+          (
+            cd "$work"
+            "$prefix/bin/lockstep_demo"
+            python3 -c 'import json; from pathlib import Path; s=json.loads(Path("artifacts/demo/summary.json").read_text()); assert s["total_matches"] > 0 and s["state_digest"]'
+          ) 2>&1 | tee artifacts/ci/installed-demo.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
