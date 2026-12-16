@@ -54,8 +54,8 @@ def verify_reports(root=ROOT):
 def generate_benchmark_summary(input_dir, output_file):
     input_path = Path(input_dir) / "benchmark.json"
     if not input_path.exists():
-        print(f"Warning: {input_path} not found")
-        return
+        print(f"FAIL: {input_path} not found", file=sys.stderr)
+        return 1
 
     with open(input_path, "r") as f:
         data = json.load(f)
@@ -63,6 +63,7 @@ def generate_benchmark_summary(input_dir, output_file):
     with open(output_file, "w") as f:
         json.dump(data, f, indent=2)
     print(f"Wrote benchmark summary to {output_file}")
+    return 0
 
 
 def main():
@@ -75,8 +76,7 @@ def main():
     if args.verify:
         return verify_reports(args.root)
     elif args.benchmark:
-        generate_benchmark_summary(args.benchmark, args.benchmark / "summary.json")
-        return 0
+        return generate_benchmark_summary(args.benchmark, args.benchmark / "summary.json")
     else:
         parser.print_help()
         return 1
