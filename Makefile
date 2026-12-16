@@ -37,6 +37,7 @@ build: configure
 # Run tests
 test: build
 	@echo "=== Running Tests ==="
+	python3 tools/test_benchmark_summary.py
 	cd $(BUILD_DIR) && $(CTEST) --output-on-failure --no-tests=error
 
 # Run sanitizers (ASan + UBSan)
