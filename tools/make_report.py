@@ -5,11 +5,17 @@ Verification and report generation for Lockstep exchange engine.
 
 import argparse
 import json
+import math
 import os
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def valid_latency_ns(value):
+    return ((type(value) is int or (type(value) is float and math.isfinite(value)))
+            and value >= 0)
 
 
 def verify_reports(root=ROOT):
@@ -38,6 +44,16 @@ def verify_reports(root=ROOT):
         print("FAIL: Throughput gate not met", file=sys.stderr)
         return 1
 
+    latency = perf.get("median_p99_latency_ns")
+    latency_gate = perf.get("p99_latency_gate_ns")
+    if not valid_latency_ns(latency) or not valid_latency_ns(latency_gate) or latency_gate == 0:
+        print("FAIL: Missing or invalid p99 latency evidence", file=sys.stderr)
+        return 1
+    if latency > latency_gate:
+        print(f"FAIL: p99 latency gate not met ({latency} ns > {latency_gate} ns)",
+              file=sys.stderr)
+        return 1
+
     res = acc.get("resilience", {})
     if res.get("state_mismatches", -1) != 0:
         print("FAIL: State mismatches must be 0", file=sys.stderr)
@@ -46,7 +62,7 @@ def verify_reports(root=ROOT):
     print("Lockstep acceptance verification passed:")
     print(f"  Platform:    {acc.get('platform', 'unknown')}")
     print(f"  Throughput:  {perf.get('median_commands_per_second', 0):,} commands/s (gate: {perf.get('throughput_gate_commands_per_sec', 0):,})")
-    print(f"  p99 Latency: {perf.get('median_p99_latency_ns', 0)} ns (gate: {perf.get('p99_latency_gate_ns', 0)} ns)")
+    print(f"  p99 Latency: {latency} ns (gate: {latency_gate} ns)")
     print(f"  Resilience:  {res.get('logical_events', 0):,} events, {res.get('recovery_scenarios', 0):,} recoveries, {res.get('state_mismatches', 0)} mismatches")
     return 0
 
