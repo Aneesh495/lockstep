@@ -71,6 +71,32 @@ class AcceptanceLatencyTest(unittest.TestCase):
         result = self.verify_latency({"median_p99_latency_ns": 1000, "p99_latency_gate_ns": 1000})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_unusable_throughput_cannot_pass_acceptance(self):
+        evidence = json.loads((REPORT.parents[1] / "results/verified/ACCEPTANCE.json").read_text())
+        cases = [
+            {"median_commands_per_second": float("nan")},
+            {"median_commands_per_second": float("inf")},
+            {"median_commands_per_second": "9000000"},
+            {"throughput_gate_commands_per_sec": False},
+            {"throughput_gate_commands_per_sec": float("nan")},
+            {"throughput_gate_commands_per_sec": 0},
+        ]
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            target = root / "results/verified/ACCEPTANCE.json"
+            target.parent.mkdir(parents=True)
+            for fields in cases:
+                with self.subTest(fields=fields):
+                    report = {**evidence, "performance": {**evidence["performance"], **fields}}
+                    target.write_text(json.dumps(report))
+                    result = subprocess.run(
+                        [sys.executable, str(REPORT), "--verify", "--root", str(root)],
+                        capture_output=True, text=True,
+                    )
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn("throughput evidence", result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
