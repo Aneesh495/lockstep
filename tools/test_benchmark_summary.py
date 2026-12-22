@@ -67,6 +67,27 @@ class AcceptanceLatencyTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 self.assertIn("p99 latency evidence", result.stderr)
 
+    def test_boolean_zero_counters_do_not_pass(self):
+        evidence = json.loads((REPORT.parents[1] / "results/verified/ACCEPTANCE.json").read_text())
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            target = root / "results/verified/ACCEPTANCE.json"
+            target.parent.mkdir(parents=True)
+            for section, key in (("performance", "hot_path_allocations"),
+                                 ("resilience", "state_mismatches")):
+                for value in (False, 0.0):
+                    with self.subTest(section=section, key=key, value=value):
+                        report = {**evidence, section: {**evidence[section], key: value}}
+                        target.write_text(json.dumps(report))
+                        result = subprocess.run([sys.executable, str(REPORT), "--verify", "--root", str(root)],
+                                                capture_output=True, text=True)
+                        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                        self.assertNotIn("Traceback", result.stderr)
+            target.write_text(json.dumps(evidence))
+            result = subprocess.run([sys.executable, str(REPORT), "--verify", "--root", str(root)],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_latency_at_gate_passes(self):
         result = self.verify_latency({"median_p99_latency_ns": 1000, "p99_latency_gate_ns": 1000})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
