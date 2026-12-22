@@ -36,7 +36,8 @@ def verify_reports(root=ROOT):
         return 1
 
     perf = acc.get("performance", {})
-    if perf.get("hot_path_allocations", -1) != 0:
+    allocations = perf.get("hot_path_allocations")
+    if type(allocations) is not int or allocations != 0:
         print("FAIL: Hot path allocations must be 0", file=sys.stderr)
         return 1
 
@@ -64,7 +65,8 @@ def verify_reports(root=ROOT):
         return 1
 
     res = acc.get("resilience", {})
-    if res.get("state_mismatches", -1) != 0:
+    mismatches = res.get("state_mismatches")
+    if type(mismatches) is not int or mismatches != 0:
         print("FAIL: State mismatches must be 0", file=sys.stderr)
         return 1
 
