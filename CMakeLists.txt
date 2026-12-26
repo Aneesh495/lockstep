@@ -186,6 +186,11 @@ if(LOCKSTEP_BUILD_TESTS)
             "-DEXCHANGE=$<TARGET_FILE:lockstep_exchange>"
             "-DCLIENT=$<TARGET_FILE:lockstep_client>"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_ports.cmake")
+        add_test(NAME cli_help COMMAND "${CMAKE_COMMAND}"
+            "-DEXCHANGE=$<TARGET_FILE:lockstep_exchange>"
+            "-DCLIENT=$<TARGET_FILE:lockstep_client>"
+            "-DREPLAY=$<TARGET_FILE:lockstep_replay>"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_help.cmake")
     endif()
     set_tests_properties(LockstepTests spsc network udp endian crc32c checked_math object_pool robin_hood_map order_book order_book_detail matching_engine risk_engine codec wal snapshot differential recovery golden PROPERTIES TIMEOUT 300)
 endif()

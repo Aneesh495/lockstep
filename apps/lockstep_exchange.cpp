@@ -41,6 +41,11 @@ bool authenticated(const CommandMessage& cmd) {
 }
 }  // namespace
 int main(int argc, char** argv) {
+    if (argc == 2 && (std::string(argv[1]) == "--help" || std::string(argv[1]) == "-h")) {
+        std::cout << "Usage: lockstep_exchange [--state-dir DIR] [--tcp-port PORT] "
+                     "[--udp-a PORT] [--udp-b PORT]\n";
+        return 0;
+    }
     try {
         std::filesystem::path state = "artifacts/exchange";
         uint16_t tcp = 9999, a = 10001, b = 10002;

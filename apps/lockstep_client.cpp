@@ -84,6 +84,10 @@ bool exchange(int socket, MessageType type, uint64_t sequence, const uint8_t* pa
 }
 }  // namespace
 int main(int argc, char** argv) {
+    if (argc == 2 && (std::string(argv[1]) == "--help" || std::string(argv[1]) == "-h")) {
+        std::cout << "Usage: lockstep_client [PORT]\n";
+        return 0;
+    }
     uint16_t port = 9999;
     if (argc == 2) {
         try {
