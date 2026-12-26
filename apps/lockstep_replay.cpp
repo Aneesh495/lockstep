@@ -6,6 +6,10 @@
 #include "lockstep/risk/risk_engine.hpp"
 using namespace lockstep;
 int main(int argc, char** argv) {
+    if (argc == 2 && (std::string(argv[1]) == "--help" || std::string(argv[1]) == "-h")) {
+        std::cout << "Usage: lockstep_replay <exchange_wal> [exchange_snapshot]\n";
+        return 0;
+    }
     if (argc < 2 || argc > 3) {
         std::cerr << "Usage: " << argv[0] << " <exchange_wal> [exchange_snapshot]\n";
         return 1;
