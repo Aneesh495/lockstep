@@ -294,9 +294,8 @@ void TcpGateway::sendResponse(ClientConnection& client, const ResponseMessage& r
     }
     // Reclaim consumed storage only when an append needs it, not after every short write.
     if (frameSize > MAX_PENDING_OUTPUT - client.writeBuffer.size()) {
-        client.writeBuffer.erase(client.writeBuffer.begin(),
-                                 client.writeBuffer.begin() +
-                                     static_cast<std::ptrdiff_t>(client.writeOffset));
+        const auto offset = static_cast<std::ptrdiff_t>(client.writeOffset);
+        client.writeBuffer.erase(client.writeBuffer.begin(), client.writeBuffer.begin() + offset);
         client.writeOffset = 0;
     }
     const auto offset = client.writeBuffer.size();
