@@ -1,0 +1,5 @@
+# Fixed Robin Hood table invariants
+
+The table stores a nonnegative displacement from each key's ideal slot. A probe distance must represent every position in its configured capacity, including collision chains longer than 255. Lookup stops on an empty slot, a smaller stored displacement, or a complete bounded scan. All insertion paths use the same Robin Hood displacement algorithm; subscript returns the actual inserted entry, not whichever displaced entry reached the final free slot. At full capacity an existing key remains updatable. A missing subscript cannot return a reference and throws without mutation. Backward-shift deletion reduces each moved displacement and ends at an empty or home-position entry, with an explicit movement bound.
+
+Native synthetic tests exercise 300 deliberately equal hashes, preserve all odd keys through backward shifts, check a displaced subscript, and verify full-table update/rejection/erase. Capacity must be a nonzero power of two. This is a generic container contract, not a timing or financial-system limit claim.

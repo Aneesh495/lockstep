@@ -94,6 +94,62 @@ void testIntegrity() {
     std::cout << "  [PASS] Robin Hood map integrity\n";
 }
 
+struct ConstantHash {
+    std::uint64_t operator()(std::uint32_t) const { return 0; }
+};
+
+struct IdentityHash {
+    std::uint64_t operator()(std::uint32_t key) const { return key; }
+};
+
+void testLongProbeChain() {
+    lockstep::FixedRobinHoodMap<std::uint32_t, std::uint32_t, ConstantHash> map(512);
+    for (std::uint32_t i = 0; i < 300; ++i) {
+        assert(map.insert(i, i + 10));
+    }
+    assert(map.verifyIntegrity());
+    for (std::uint32_t i = 0; i < 300; ++i) {
+        assert(map.find(i) == i + 10);
+    }
+    for (std::uint32_t i = 0; i < 300; i += 2) {
+        assert(map.erase(i));
+    }
+    assert(map.verifyIntegrity());
+    for (std::uint32_t i = 1; i < 300; i += 2) {
+        assert(map.find(i) == i + 10);
+    }
+}
+
+void testSubscriptDisplacement() {
+    lockstep::FixedRobinHoodMap<std::uint32_t, std::uint32_t, IdentityHash> map(8);
+    assert(map.insert(0, 10));
+    assert(map.insert(1, 11));
+    map[8] = 18;
+    assert(map.find(8) == 18);
+    assert(map.find(1) == 11);
+    assert(map.verifyIntegrity());
+}
+
+void testFullUpdate() {
+    lockstep::FixedRobinHoodMap<std::uint32_t, std::uint32_t, ConstantHash> map(2);
+    assert(map.insert(0, 10));
+    assert(map.insert(1, 11));
+    assert(map.insert(1, 42));
+    assert(map.find(1) == 42);
+    assert(!map.find(99));
+    bool rejected = false;
+    try {
+        map[99] = 99;
+    } catch (const std::overflow_error&) {
+        rejected = true;
+    }
+    assert(rejected);
+    assert(map.size() == 2);
+    assert(map.erase(0));
+    assert(map.find(1) == 42);
+    assert(map.verifyIntegrity());
+}
+
 }  // namespace
 
 int runRobinHoodMapTests() {
@@ -102,5 +158,8 @@ int runRobinHoodMapTests() {
     testCollision();
     testCapacity();
     testIntegrity();
+    testLongProbeChain();
+    testSubscriptDisplacement();
+    testFullUpdate();
     return 0;
 }

@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstring>
 #include <optional>
+#include <stdexcept>
 #include "lockstep/common/types.hpp"
 
 namespace lockstep {
@@ -44,17 +45,17 @@ class FixedRobinHoodMap {
     struct Entry {
         Key key;
         Value value;
-        std::uint8_t distance;  // Distance from ideal position
+        std::uint32_t distance;  // Distance from ideal position
         bool occupied;
 
         Entry() : distance(0), occupied(false) {}
     };
 
     explicit FixedRobinHoodMap(std::uint32_t capacity = 1024)
-        : capacity_(capacity), mask_(capacity - 1), size_(0), entries_(new Entry[capacity]()) {
-        // Capacity must be power of 2
-        assert((capacity & (capacity - 1)) == 0);
-    }
+        : capacity_(checkedCapacity(capacity)),
+          mask_(capacity_ - 1),
+          size_(0),
+          entries_(new Entry[capacity_]()) {}
 
     ~FixedRobinHoodMap() { delete[] entries_; }
 
@@ -72,15 +73,19 @@ class FixedRobinHoodMap {
     }
 
     // Insert or update a key-value pair
-    // Returns false if map is full
+    // Returns false if a new key cannot fit
     bool insert(const Key& key, const Value& value) {
         if (size_ >= capacity_) {
-            return false;
+            const auto existing = findPosition(key);
+            if (!existing)
+                return false;
+            entries_[*existing].value = value;
+            return true;
         }
 
         std::uint64_t hash = Hash{}(key);
         std::uint32_t pos = static_cast<std::uint32_t>(hash & mask_);
-        std::uint8_t distance = 0;
+        std::uint32_t distance = 0;
 
         Entry newEntry;
         newEntry.key = key;
@@ -90,7 +95,7 @@ class FixedRobinHoodMap {
 
         // Robin Hood insertion: place entry at its ideal position,
         // displacing entries that have traveled less distance
-        while (true) {
+        for (std::uint32_t probes = 0; probes < capacity_; ++probes) {
             Entry& current = entries_[pos];
 
             if (!current.occupied) {
@@ -119,40 +124,14 @@ class FixedRobinHoodMap {
             ++pos;
             pos &= mask_;
             ++distance;
-
-            // Prevent infinite loop (shouldn't happen if load factor is correct)
-            if (distance > capacity_) {
-                return false;
-            }
         }
+        return false;
     }
 
     // Find a value by key
     std::optional<Value> find(const Key& key) const {
-        std::uint64_t hash = Hash{}(key);
-        std::uint32_t pos = static_cast<std::uint32_t>(hash & mask_);
-        std::uint8_t distance = 0;
-
-        while (true) {
-            const Entry& current = entries_[pos];
-
-            if (!current.occupied) {
-                return std::nullopt;
-            }
-
-            if (current.distance < distance) {
-                // Entry would have been placed here if it existed
-                return std::nullopt;
-            }
-
-            if (current.key == key) {
-                return current.value;
-            }
-
-            ++pos;
-            pos &= mask_;
-            ++distance;
-        }
+        const auto pos = findPosition(key);
+        return pos ? std::optional<Value>{entries_[*pos].value} : std::nullopt;
     }
 
     // Check if key exists
@@ -161,35 +140,17 @@ class FixedRobinHoodMap {
     // Erase a key
     // Uses backward-shift deletion
     bool erase(const Key& key) {
-        std::uint64_t hash = Hash{}(key);
-        std::uint32_t pos = static_cast<std::uint32_t>(hash & mask_);
-        std::uint8_t distance = 0;
-
-        // Find the entry
-        while (true) {
-            Entry& current = entries_[pos];
-
-            if (!current.occupied) {
-                return false;
-            }
-
-            if (current.distance < distance) {
-                return false;
-            }
-
-            if (current.key == key) {
-                break;
-            }
-
-            ++pos;
-            pos &= mask_;
-            ++distance;
-        }
+        const auto found = findPosition(key);
+        if (!found)
+            return false;
+        std::uint32_t pos = *found;
 
         // Backward-shift deletion
         std::uint32_t next = (pos + 1) & mask_;
 
-        while (entries_[next].occupied && entries_[next].distance > 0) {
+        for (std::uint32_t moved = 0;
+             moved + 1 < capacity_ && entries_[next].occupied && entries_[next].distance > 0;
+             ++moved) {
             Entry& current = entries_[pos];
             current = entries_[next];
             current.distance -= 1;
@@ -206,31 +167,13 @@ class FixedRobinHoodMap {
 
     // Get or insert a value
     Value& operator[](const Key& key) {
-        std::uint64_t hash = Hash{}(key);
-        std::uint32_t pos = static_cast<std::uint32_t>(hash & mask_);
-        std::uint8_t distance = 0;
-
-        while (true) {
-            Entry& current = entries_[pos];
-
-            if (!current.occupied) {
-                // Insert new entry
-                current.key = key;
-                current.value = Value{};
-                current.distance = distance;
-                current.occupied = true;
-                ++size_;
-                return current.value;
-            }
-
-            if (current.key == key) {
-                return current.value;
-            }
-
-            ++pos;
-            pos &= mask_;
-            ++distance;
-        }
+        if (const auto pos = findPosition(key))
+            return entries_[*pos].value;
+        if (!insert(key, Value{}))
+            throw std::overflow_error("Robin Hood map is full");
+        // Insertion may have placed the new key before its final empty slot.
+        // Locate the actual entry instead of returning a displaced value.
+        return entries_[*findPosition(key)].value;
     }
 
     // Capacity and size
@@ -283,6 +226,26 @@ class FixedRobinHoodMap {
     }
 
    private:
+    static std::uint32_t checkedCapacity(std::uint32_t capacity) {
+        if (capacity == 0 || (capacity & (capacity - 1)) != 0)
+            throw std::invalid_argument("Robin Hood capacity must be a nonzero power of two");
+        return capacity;
+    }
+
+    std::optional<std::uint32_t> findPosition(const Key& key) const {
+        const auto hash = Hash{}(key);
+        auto pos = static_cast<std::uint32_t>(hash & mask_);
+        for (std::uint32_t distance = 0; distance < capacity_; ++distance) {
+            const Entry& current = entries_[pos];
+            if (!current.occupied || current.distance < distance)
+                return std::nullopt;
+            if (current.key == key)
+                return pos;
+            pos = (pos + 1) & mask_;
+        }
+        return std::nullopt;
+    }
+
     std::uint32_t capacity_;
     std::uint32_t mask_;
     std::uint32_t size_;
