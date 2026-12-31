@@ -23,6 +23,10 @@ struct ClientConnection {
     bool connected = false;
     std::vector<std::uint8_t> readBuffer;
     std::vector<std::uint8_t> writeBuffer;
+    std::size_t writeOffset = 0;
+
+    bool hasPendingOutput() const { return writeOffset < writeBuffer.size(); }
+    bool flushPending();
 };
 
 struct CommandMessage {

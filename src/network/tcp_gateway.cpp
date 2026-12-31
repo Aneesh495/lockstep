@@ -8,8 +8,33 @@
 #include <unistd.h>
 #include <algorithm>
 #include <cerrno>
+#include <utility>
 
 namespace lockstep {
+
+namespace {
+constexpr std::size_t MAX_PENDING_OUTPUT = 65536;
+}
+
+bool ClientConnection::flushPending() {
+    if (!hasPendingOutput())
+        return true;
+    int sendFlags = 0;
+#ifdef MSG_NOSIGNAL
+    sendFlags = MSG_NOSIGNAL;
+#endif
+    auto n = ::send(socketFd, writeBuffer.data() + writeOffset, writeBuffer.size() - writeOffset,
+                    sendFlags);
+    if (n > 0) {
+        writeOffset += static_cast<std::size_t>(n);
+        if (writeOffset == writeBuffer.size()) {
+            writeBuffer.clear();
+            writeOffset = 0;
+        }
+        return true;
+    }
+    return n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR);
+}
 
 TcpGateway::TcpGateway(std::uint16_t port, std::uint32_t maxClients)
     : port_(port),
@@ -87,21 +112,26 @@ void TcpGateway::stop() {
 }
 
 void TcpGateway::run() {
+    std::vector<pollfd> pollfds;
+    std::vector<std::size_t> clientIndices;
+    pollfds.reserve(static_cast<std::size_t>(maxClients_) + 1);
+    clientIndices.reserve(maxClients_);
     while (running_) {
         // Accept new connections
         acceptClient();
 
         // Poll existing clients
-        std::vector<pollfd> pollfds;
-        std::vector<std::size_t> clientIndices;
-        pollfds.reserve(clients_.size() + 1);
-        clientIndices.reserve(clients_.size());
+        pollfds.clear();
+        clientIndices.clear();
 
         pollfds.push_back({listenFd_, POLLIN, 0});
 
         for (std::size_t c = 0; c < clients_.size(); ++c) {
             if (clients_[c].connected && clients_[c].socketFd >= 0) {
-                pollfds.push_back({clients_[c].socketFd, POLLIN, 0});
+                short events = POLLIN;
+                if (clients_[c].hasPendingOutput())
+                    events |= POLLOUT;
+                pollfds.push_back({clients_[c].socketFd, events, 0});
                 clientIndices.push_back(c);
             }
         }
@@ -109,8 +139,14 @@ void TcpGateway::run() {
         if (poll(pollfds.data(), static_cast<nfds_t>(pollfds.size()), 10) > 0) {
             // Handle client data
             for (std::size_t i = 1; i < pollfds.size(); ++i) {
+                auto& client = clients_[clientIndices[i - 1]];
                 if (pollfds[i].revents & (POLLIN | POLLERR | POLLHUP)) {
-                    handleClient(clients_[clientIndices[i - 1]]);
+                    handleClient(client);
+                }
+                if (client.connected && (pollfds[i].revents & POLLOUT) && !client.flushPending()) {
+                    client.connected = false;
+                    ::close(client.socketFd);
+                    client.socketFd = -1;
                 }
             }
         }
@@ -119,22 +155,6 @@ void TcpGateway::run() {
             if (!client.connected)
                 continue;
             while (parseFrame(client)) {
-            }
-            if (!client.writeBuffer.empty()) {
-                int sendFlags = 0;
-#ifdef MSG_NOSIGNAL
-                sendFlags = MSG_NOSIGNAL;
-#endif
-                auto n = ::send(client.socketFd, client.writeBuffer.data(),
-                                client.writeBuffer.size(), sendFlags);
-                if (n > 0)
-                    client.writeBuffer.erase(client.writeBuffer.begin(),
-                                             client.writeBuffer.begin() + n);
-                else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
-                    client.connected = false;
-                    ::close(client.socketFd);
-                    client.socketFd = -1;
-                }
             }
         }
         // Send responses
@@ -180,8 +200,9 @@ void TcpGateway::acceptClient() {
     client.clientId = static_cast<ClientId>(clients_.size() + 1);
     client.connected = true;
     client.readBuffer.reserve(65536);
+    client.writeBuffer.reserve(MAX_PENDING_OUTPUT);
 
-    clients_.push_back(client);
+    clients_.push_back(std::move(client));
 }
 
 void TcpGateway::handleClient(ClientConnection& client) {
@@ -262,17 +283,34 @@ void TcpGateway::sendResponse(ClientConnection& client, const ResponseMessage& r
     header.setSendTimestampNs(0);
     header.setPayloadLength(static_cast<std::uint32_t>(response.payload.size()));
 
-    std::vector<std::uint8_t> buffer(FRAME_HEADER_SIZE + response.payload.size());
-    header.serialize(buffer.data(), buffer.size());
-    std::copy(response.payload.begin(), response.payload.end(), buffer.begin() + FRAME_HEADER_SIZE);
-
-    if (client.writeBuffer.size() + buffer.size() > 65536) {
+    const auto frameSize = FRAME_HEADER_SIZE + response.payload.size();
+    const bool wasEmpty = !client.hasPendingOutput();
+    const auto pending = client.writeBuffer.size() - client.writeOffset;
+    if (response.payload.size() > MAX_PAYLOAD_SIZE || frameSize > MAX_PENDING_OUTPUT - pending) {
         client.connected = false;
         ::close(client.socketFd);
         client.socketFd = -1;
         return;
     }
-    client.writeBuffer.insert(client.writeBuffer.end(), buffer.begin(), buffer.end());
+    // Reclaim consumed storage only when an append needs it, not after every short write.
+    if (frameSize > MAX_PENDING_OUTPUT - client.writeBuffer.size()) {
+        const auto offset = static_cast<std::ptrdiff_t>(client.writeOffset);
+        client.writeBuffer.erase(client.writeBuffer.begin(), client.writeBuffer.begin() + offset);
+        client.writeOffset = 0;
+    }
+    const auto offset = client.writeBuffer.size();
+    client.writeBuffer.resize(offset + frameSize);
+    auto* destination = client.writeBuffer.data() + offset;
+    header.serialize(destination, frameSize);
+    std::copy(response.payload.begin(), response.payload.end(), destination + FRAME_HEADER_SIZE);
+
+    // A new burst gets one immediate nonblocking attempt. Once backpressured,
+    // only the POLLOUT path retries; the bounded queue protects slow readers.
+    if (wasEmpty && !client.flushPending()) {
+        client.connected = false;
+        ::close(client.socketFd);
+        client.socketFd = -1;
+    }
 }
 
 }  // namespace lockstep
