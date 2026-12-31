@@ -111,6 +111,13 @@ void testLongProbeChain() {
     for (std::uint32_t i = 0; i < 300; ++i) {
         assert(map.find(i) == i + 10);
     }
+    for (std::uint32_t i = 0; i < 300; i += 2) {
+        assert(map.erase(i));
+    }
+    assert(map.verifyIntegrity());
+    for (std::uint32_t i = 1; i < 300; i += 2) {
+        assert(map.find(i) == i + 10);
+    }
 }
 
 void testSubscriptDisplacement() {
@@ -129,6 +136,18 @@ void testFullUpdate() {
     assert(map.insert(1, 11));
     assert(map.insert(1, 42));
     assert(map.find(1) == 42);
+    assert(!map.find(99));
+    bool rejected = false;
+    try {
+        map[99] = 99;
+    } catch (const std::overflow_error&) {
+        rejected = true;
+    }
+    assert(rejected);
+    assert(map.size() == 2);
+    assert(map.erase(0));
+    assert(map.find(1) == 42);
+    assert(map.verifyIntegrity());
 }
 
 }  // namespace
