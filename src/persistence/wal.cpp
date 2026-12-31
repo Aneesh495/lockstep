@@ -266,9 +266,13 @@ WalStatus WalReader::readRecord(WalRecord& record) {
         return lastStatus_;
     }
 
-    std::vector<std::uint8_t> payload(payloadLength);
+    // The validated maximum bounds this scratch buffer. Keep the caller's
+    // record untouched until its full checksum has been validated.
+    std::array<std::uint8_t, WAL_HEADER_SIZE + WAL_MAX_PAYLOAD> checkBuf;
+    std::memcpy(checkBuf.data(), headerBuf, WAL_HEADER_SIZE);
+    auto* payload = checkBuf.data() + WAL_HEADER_SIZE;
     if (payloadLength > 0) {
-        ssize_t pn = ::read(fd_, payload.data(), payloadLength);
+        ssize_t pn = ::read(fd_, payload, payloadLength);
         if (pn != static_cast<ssize_t>(payloadLength)) {
             lastStatus_ = WalStatus::ReadError;
             error_ = "Failed to read WAL payload";
@@ -288,13 +292,8 @@ WalStatus WalReader::readRecord(WalRecord& record) {
     std::uint32_t storedCrc = 0;
     cr.readU32(storedCrc);
 
-    // Verify CRC over header + payload
-    std::vector<std::uint8_t> checkBuf(WAL_HEADER_SIZE + payloadLength);
-    std::memcpy(checkBuf.data(), headerBuf, WAL_HEADER_SIZE);
-    if (payloadLength > 0) {
-        std::memcpy(checkBuf.data() + WAL_HEADER_SIZE, payload.data(), payloadLength);
-    }
-    std::uint32_t computedCrc = Crc32C::compute(checkBuf.data(), checkBuf.size());
+    // Verify only the populated header and payload, not unused scratch bytes.
+    std::uint32_t computedCrc = Crc32C::compute(checkBuf.data(), WAL_HEADER_SIZE + payloadLength);
 
     if (computedCrc != storedCrc) {
         lastStatus_ = WalStatus::CorruptChecksum;
@@ -303,13 +302,14 @@ WalStatus WalReader::readRecord(WalRecord& record) {
         return lastStatus_;
     }
 
+    // Reuse a caller-provided record's payload capacity when possible.
+    record.payload.assign(payload, payload + payloadLength);
     record.magic = magic;
     record.version = version;
     record.recordKind = recordKind;
     record.payloadLength = payloadLength;
     record.commandSeq = commandSeq;
     record.timestamp = timestamp;
-    record.payload = std::move(payload);
     record.crc32c = storedCrc;
 
     position_ += WAL_HEADER_SIZE + payloadLength + 4;
