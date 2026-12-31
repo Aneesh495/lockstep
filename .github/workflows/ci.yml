@@ -56,6 +56,7 @@ jobs:
             "$prefix/bin/lockstep_demo"
             python3 -c 'import json; from pathlib import Path; s=json.loads(Path("artifacts/demo/summary.json").read_text()); assert s["total_matches"] > 0 and s["state_digest"]'
           ) 2>&1 | tee artifacts/ci/installed-demo.log
+          python3 tools/benchmark_loopback.py --bin-dir "$prefix/bin" --pairs 8 --repetitions 2 --output artifacts/ci/installed-loopback.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:

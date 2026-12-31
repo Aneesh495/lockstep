@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""Measure a bounded, local, installed-process TCP + synchronous WAL round trip."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import socket
+import statistics
+import struct
+import subprocess
+import tempfile
+import time
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def crc32c(data):
+    crc = 0xFFFFFFFF
+    for byte in data:
+        crc ^= byte
+        for _ in range(8):
+            crc = (crc >> 1) ^ (0x82F63B78 if crc & 1 else 0)
+    return crc ^ 0xFFFFFFFF
+
+
+def verify_wal(raw, pairs):
+    offset = 0
+    for seq in range(1, 2 * pairs + 1):
+        require(len(raw) >= offset + 28, "WAL record header missing")
+        magic, version, kind, length, number, stamp = struct.unpack_from(">IBBHQQ", raw, offset)
+        expected_kind, expected_length = (1, 56) if seq % 2 else (2, 32)
+        require((magic, version, kind, length, number, stamp) ==
+                (0x57414C4B, 1, expected_kind, expected_length, seq, seq),
+                f"Unexpected WAL record {seq}")
+        end = offset + 24 + length
+        require(end + 4 <= len(raw), "Truncated WAL payload")
+        payload = raw[offset + 24:end]
+        client, order = struct.unpack_from(">IQ", payload)
+        client_seq = struct.unpack_from(">Q", payload, 32 if kind == 1 else 12)[0]
+        require((client, order, client_seq) == (1, (seq + 1) // 2, seq),
+                f"Incorrect WAL payload at {seq}")
+        recorded_crc = struct.unpack_from(">I", raw, end)[0]
+        require(crc32c(raw[offset:end]) == recorded_crc, f"CRC mismatch at {seq}")
+        offset = end + 4
+    require(offset == len(raw), "Unexpected trailing WAL data")
+
+
+def trial(bin_dir, pairs):
+    with tempfile.TemporaryDirectory(prefix="lockstep-loopback-") as root:
+        root = Path(root)
+        # Keep the two local UDP destinations reserved for this trial.
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp_a, \
+                socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp_b:
+            for receiver in (udp_a, udp_b):
+                receiver.bind(("127.0.0.1", 0))
+            log = root / "exchange.log"
+            with log.open("w") as output:
+                process = subprocess.Popen(
+                    [str(bin_dir / "lockstep_exchange"), "--state-dir", str(root / "state"),
+                     "--tcp-port", "0", "--udp-a", str(udp_a.getsockname()[1]),
+                     "--udp-b", str(udp_b.getsockname()[1])],
+                    stdout=output, stderr=subprocess.STDOUT)
+                try:
+                    deadline = time.monotonic() + 10
+                    while time.monotonic() < deadline and process.poll() is None:
+                        match = re.search(r"Exchange port (\d+);", log.read_text())
+                        if match:
+                            break
+                        time.sleep(0.01)
+                    else:
+                        raise RuntimeError("Exchange startup failed: " + log.read_text())
+                    commands = "new\ncancel\n" * pairs + "quit\n"
+                    start = time.perf_counter_ns()
+                    result = subprocess.run(
+                        [str(bin_dir / "lockstep_client"), match.group(1)],
+                        input=commands, text=True, capture_output=True, timeout=60, check=True)
+                    elapsed = time.perf_counter_ns() - start
+                    accepted = [int(n) for n in re.findall(r"^Accepted command (\d+)$",
+                                                          result.stdout, re.MULTILINE)]
+                    require(accepted == list(range(1, 2 * pairs + 1)),
+                            "Unexpected client acknowledgments: " + result.stdout + result.stderr)
+                    require("Rejected command" not in result.stdout, "Unexpected rejection")
+                finally:
+                    if process.poll() is None:
+                        process.terminate()
+                    try:
+                        process.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
+                require(process.returncode == 0, "Exchange shutdown failed: " + log.read_text())
+        file = root / "state" / "commands.wal"
+        raw = file.read_bytes()
+        verify_wal(raw, pairs)
+        replay = subprocess.run([str(bin_dir / "lockstep_replay"), str(file)],
+                                text=True, capture_output=True, timeout=30, check=True)
+        fields = dict(line.split(": ", 1) for line in replay.stdout.splitlines() if ": " in line)
+        expected = {"Applied WAL commands": str(2 * pairs),
+                    "Recovered command sequence": str(2 * pairs),
+                    "Valid WAL bytes": str(len(raw)),
+                    "Resting orders": "0", "Matches": "0",
+                    "Recoverable incomplete final tail": "no"}
+        require(all(fields.get(key) == value for key, value in expected.items()),
+                "Incorrect replay: " + replay.stdout)
+        require(fields.get("Engine digest") and fields.get("Risk digest"), "Missing replay digests")
+        # A damaged copy must not be mistaken for the successful replay.
+        damaged = root / "damaged.wal"
+        mutated = bytearray(raw)
+        mutated[24] ^= 1
+        damaged.write_bytes(mutated)
+        negative = subprocess.run([str(bin_dir / "lockstep_replay"), str(damaged)],
+                                  capture_output=True, timeout=30)
+        require(negative.returncode != 0, "Replay accepted a corrupted record")
+        return {"commands": 2 * pairs, "duration_ns": elapsed,
+                "commands_per_second": (2 * pairs) * 1e9 / elapsed,
+                "wal_bytes": len(raw), "wal_sha256": hashlib.sha256(raw).hexdigest(),
+                "engine_digest": fields["Engine digest"], "risk_digest": fields["Risk digest"],
+                "corrupt_replay_rejected": True}
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--bin-dir", type=Path, required=True)
+    parser.add_argument("--pairs", type=int, default=32)
+    parser.add_argument("--repetitions", type=int, default=3)
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args()
+    if not (1 <= args.pairs <= 512 and 1 <= args.repetitions <= 10):
+        parser.error("pairs must be 1..512 and repetitions 1..10")
+    runs = [trial(args.bin_dir.resolve(), args.pairs) for _ in range(args.repetitions)]
+    require(len({(r["wal_sha256"], r["engine_digest"], r["risk_digest"]) for r in runs}) == 1,
+            "Fresh-process replays disagree")
+    report = {"scope": "installed local TCP client + exchange + synchronous WAL, fresh process",
+              "includes_client_startup": True, "sync_policy": "every accepted persisted command",
+              "runs": runs, "median_commands_per_second":
+              statistics.median(r["commands_per_second"] for r in runs)}
+    encoded = json.dumps(report, indent=2) + "\n"
+    if args.output:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(encoded)
+    print(encoded, end="")
+
+
+if __name__ == "__main__":
+    main()
