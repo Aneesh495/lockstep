@@ -136,8 +136,8 @@ void testFullPoolMatching() {
     // The pool contains exactly one resting order. Incoming marketable
     // orders do not require an allocation unless a remainder must rest.
     for (const auto side : {lockstep::Side::Buy, lockstep::Side::Sell}) {
-        for (const auto tif : {lockstep::TimeInForce::IOC, lockstep::TimeInForce::FOK,
-                               lockstep::TimeInForce::GTC}) {
+        using Tif = lockstep::TimeInForce;
+        for (const auto tif : {Tif::IOC, Tif::FOK, Tif::GTC}) {
             auto config = makeTestConfig();
             config.maxOrders = 1;
             lockstep::OrderBook book(config);
@@ -167,6 +167,7 @@ void testFullPoolMatching() {
             assert(resting.has_value());
             assert(resting->get().remainingQuantity() == 6);
 
+            incoming.executedQuantity = 0;
             incoming.orderId = 3;
             incoming.quantity = 7;
             auto remainder = book.newOrder(incoming);
@@ -183,6 +184,7 @@ void testFullPoolMatching() {
                 assert(book.orderCount() == (tif == lockstep::TimeInForce::GTC ? 1U : 0U));
                 if (tif == lockstep::TimeInForce::GTC) {
                     assert(book.findOrder(2, 3)->get().remainingQuantity() == 1);
+                    incoming.executedQuantity = 0;
                     incoming.orderId = 4;
                     assert(!book.newOrder(incoming).success);
                 }

@@ -97,11 +97,8 @@ OrderBook::Result OrderBook::newOrder(Order& order) {
         return result;
     }
 
-    // Check capacity
-    if (orderPool_.full()) {
-        result.reason = RejectionReason::CapacityExceeded;
-        return result;
-    }
+    // Incoming orders only need a slot if a GTC remainder must rest.
+    // Matching may fully execute the order or free a passive order slot.
 
     // Preflight FOK orders: must be able to fill completely without self-trading
     if (order.tif == TimeInForce::FOK && !canFillFok(order)) {
