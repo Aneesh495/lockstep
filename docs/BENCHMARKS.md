@@ -66,3 +66,14 @@ make benchmark
 - Reference-book differential checks are correctness, not throughput
 - Networked or durable end-to-end paths are profiled separately and are **not**
   the 5M+/s or &lt;1 µs claims
+
+## Installed local transport and persistence profile
+
+This separate bounded profile invokes the installed exchange and client on a private runner, using an ephemeral TCP port and two local UDP destinations. It sends alternating synthetic add/cancel commands with one persistent client connection; each acknowledged persisted command is appended and synchronized by the real exchange. The measured interval includes client process startup, socket I/O, application work, synchronous WAL writes, and client shutdown. It excludes exchange startup, later replay, and UDP delivery confirmation. It is not a matching-core latency gate or production performance estimate.
+
+```sh
+cmake --install build --prefix /tmp/lockstep-profile
+python3 tools/benchmark_loopback.py --bin-dir /tmp/lockstep-profile/bin --pairs 32 --repetitions 3
+```
+
+The harness verifies exact acknowledgment sequence, independently parses every WAL header, payload identity and CRC32C, then invokes the actual replay binary and checks record count, final empty order book, byte count and digests. A corrupted copy must fail replay. Fresh repetitions must produce the same WAL and recovered digests. CI runs a smaller two-repetition workload without any wall-clock performance threshold. Reports keep this measured scope separate from the in-process matching microbenchmark.
