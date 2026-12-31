@@ -35,6 +35,7 @@ std::uint64_t exercise(std::uint64_t count) {
     mass.clientId = 17;
 
     std::uint64_t allocations = 0;
+    std::uint64_t readAllocations = 0;
     {
         lockstep::WalWriter writer(path.string());
         assert(writer.isOpen());
@@ -61,9 +62,14 @@ std::uint64_t exercise(std::uint64_t count) {
     }
     {
         lockstep::WalReader reader(path.string());
+        lockstep::WalRecord record;
+        record.payload.reserve(lockstep::WAL_MAX_PAYLOAD);
         for (std::uint64_t seq = 0; seq < count; ++seq) {
-            lockstep::WalRecord record;
-            assert(reader.readRecord(record) == lockstep::WalStatus::Ok);
+            {
+                lockstep::ScopeAllocationCounter scope;
+                assert(reader.readRecord(record) == lockstep::WalStatus::Ok);
+                readAllocations += scope.allocations();
+            }
             assert(record.commandSeq == seq && record.timestamp == seq + 100);
             std::array<std::uint8_t, lockstep::WAL_MAX_PAYLOAD> expected{};
             std::size_t length = 0;
@@ -92,12 +98,14 @@ std::uint64_t exercise(std::uint64_t count) {
                 assert(record.payload[i] == expected[i]);
             }
         }
-        lockstep::WalRecord last;
-        assert(reader.readRecord(last) == lockstep::WalStatus::CleanEof);
+        assert(reader.readRecord(record) == lockstep::WalStatus::CleanEof);
+        assert(record.commandSeq == count - 1);
+        assert(!record.payload.empty());
     }
     std::filesystem::remove(path);
     std::cout << "WAL typed records=" << count << " append allocations=" << allocations
-              << std::endl;
+              << " read allocations=" << readAllocations << std::endl;
+    assert(readAllocations == 0);
     return allocations;
 }
 
