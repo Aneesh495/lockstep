@@ -132,6 +132,70 @@ void testCrossedBook() {
     std::cout << "  [PASS] Order book not crossed\n";
 }
 
+void testFullPoolMatching() {
+    // The pool contains exactly one resting order. Incoming marketable
+    // orders do not require an allocation unless a remainder must rest.
+    for (const auto side : {lockstep::Side::Buy, lockstep::Side::Sell}) {
+        using Tif = lockstep::TimeInForce;
+        for (const auto tif : {Tif::IOC, Tif::FOK, Tif::GTC}) {
+            auto config = makeTestConfig();
+            config.maxOrders = 1;
+            lockstep::OrderBook book(config);
+
+            lockstep::Order passive;
+            passive.instrumentId = 1;
+            passive.clientId = 1;
+            passive.orderId = 1;
+            passive.side = side == lockstep::Side::Buy ? lockstep::Side::Sell : lockstep::Side::Buy;
+            passive.price = 150;
+            passive.quantity = 10;
+            assert(book.newOrder(passive).success);
+            assert(book.orderCount() == 1);
+
+            lockstep::Order incoming = passive;
+            incoming.clientId = 2;
+            incoming.orderId = 2;
+            incoming.side = side;
+            incoming.tif = tif;
+            incoming.quantity = 4;
+            auto fill = book.newOrder(incoming);
+            assert(fill.success);
+            assert(fill.filledQuantity == 4);
+            assert(fill.matches.size() == 1);
+            assert(book.orderCount() == 1);
+            auto resting = book.findOrder(1, 1);
+            assert(resting.has_value());
+            assert(resting->get().remainingQuantity() == 6);
+
+            incoming.executedQuantity = 0;
+            incoming.orderId = 3;
+            incoming.quantity = 7;
+            auto remainder = book.newOrder(incoming);
+            if (tif == lockstep::TimeInForce::FOK) {
+                assert(!remainder.success);
+                assert(remainder.reason == lockstep::RejectionReason::FOKCannotFill);
+                assert(remainder.matches.empty());
+                assert(book.orderCount() == 1);
+                assert(book.findOrder(1, 1)->get().remainingQuantity() == 6);
+            } else {
+                assert(remainder.success);
+                assert(remainder.filledQuantity == 6);
+                assert(!book.findOrder(1, 1).has_value());
+                assert(book.orderCount() == (tif == lockstep::TimeInForce::GTC ? 1U : 0U));
+                if (tif == lockstep::TimeInForce::GTC) {
+                    assert(book.findOrder(2, 3)->get().remainingQuantity() == 1);
+                    incoming.executedQuantity = 0;
+                    incoming.orderId = 4;
+                    assert(!book.newOrder(incoming).success);
+                }
+            }
+            std::string error;
+            assert(book.checkInvariants(error));
+        }
+    }
+    std::cout << "  [PASS] Matching at full resting-order capacity\n";
+}
+
 }  // namespace
 
 int runOrderBookTests() {
@@ -140,5 +204,6 @@ int runOrderBookTests() {
     testCancel();
     testReplace();
     testCrossedBook();
+    testFullPoolMatching();
     return 0;
 }
