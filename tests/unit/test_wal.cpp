@@ -1,6 +1,6 @@
-#include <stdexcept>
 #include <array>
 #include <cstdlib>
+#include <stdexcept>
 #include "lockstep/persistence/wal.hpp"
 
 #define TEST_ASSERT(cond)                                                                       \
@@ -160,7 +160,10 @@ void testThrowingInterruptionClosesWriter() {
         TEST_ASSERT(writer.appendCancelOrder(1, 100, valid));
         prefix = writer.position();
         bool interrupted = false;
-        writer.setInterruptionHook([&] { interrupted = true; throw std::runtime_error("interrupted"); });
+        writer.setInterruptionHook([&] {
+            interrupted = true;
+            throw std::runtime_error("interrupted");
+        });
         bool caught = false;
         try {
             (void)writer.appendCancelOrder(2, 200, valid);
