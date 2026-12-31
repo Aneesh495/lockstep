@@ -1,3 +1,4 @@
+#include <array>
 #include <cstdlib>
 #include "lockstep/persistence/wal.hpp"
 
@@ -148,6 +149,40 @@ void testReturningInterruptionClosesWriter() {
     std::filesystem::remove(path);
 }
 
+void testWriterRejectsUnreadableRecordShapes() {
+    std::string path = "/tmp/lockstep_invalid_wal_shape.wal";
+    std::filesystem::remove(path);
+    const auto cancel = static_cast<std::uint8_t>(lockstep::MessageType::CancelOrder);
+    constexpr auto framedSize = sizeof(lockstep::CancelOrderPayload) + lockstep::FRAME_HEADER_SIZE;
+    std::array<std::uint8_t, framedSize> bytes{};
+    {
+        lockstep::WalWriter writer(path);
+        TEST_ASSERT(writer.isOpen());
+        TEST_ASSERT(!writer.append(1, 10, bytes.data(), 1, cancel));
+        TEST_ASSERT(!writer.append(2, 20, bytes.data(), sizeof(lockstep::CancelOrderPayload), 255));
+        TEST_ASSERT(!writer.append(3, 30, bytes.data(), bytes.size() - 1, cancel));
+        TEST_ASSERT(!writer.append(4, 40, nullptr, 0, cancel));
+        TEST_ASSERT(writer.position() == 0);
+        TEST_ASSERT(std::filesystem::file_size(path) == 0);
+        lockstep::CancelOrderPayload valid{};
+        TEST_ASSERT(writer.appendCancelOrder(5, 50, valid));
+        // The raw append interface also supports the legacy frame-sized representation.
+        TEST_ASSERT(writer.append(6, 60, bytes.data(), bytes.size(), cancel));
+        TEST_ASSERT(writer.sync());
+    }
+    {
+        lockstep::WalReader reader(path);
+        lockstep::WalRecord record;
+        TEST_ASSERT(reader.readRecord(record) == lockstep::WalStatus::Ok);
+        TEST_ASSERT(record.commandSeq == 5);
+        TEST_ASSERT(reader.readRecord(record) == lockstep::WalStatus::Ok);
+        TEST_ASSERT(record.commandSeq == 6);
+        TEST_ASSERT(record.payload.size() == bytes.size());
+        TEST_ASSERT(reader.readRecord(record) == lockstep::WalStatus::CleanEof);
+    }
+    std::filesystem::remove(path);
+}
+
 }  // namespace
 
 int runWalTests() {
@@ -155,5 +190,6 @@ int runWalTests() {
     testWalEmptyFile();
     testRejectedNullPayloadDoesNotAppend();
     testReturningInterruptionClosesWriter();
+    testWriterRejectsUnreadableRecordShapes();
     return 0;
 }
