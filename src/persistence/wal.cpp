@@ -1,6 +1,7 @@
 #include "lockstep/persistence/wal.hpp"
 #include <fcntl.h>
 #include <unistd.h>
+#include <array>
 #include <cerrno>
 #include <cstring>
 #include <filesystem>
@@ -51,9 +52,10 @@ bool WalWriter::append(std::uint64_t commandSeq, std::uint64_t timestamp, const 
     }
 
     std::uint16_t payloadLength = static_cast<std::uint16_t>(length);
-    std::vector<std::uint8_t> buffer(WAL_HEADER_SIZE + length + 4);
+    const std::size_t recordSize = WAL_HEADER_SIZE + length + 4;
+    std::array<std::uint8_t, WAL_HEADER_SIZE + WAL_MAX_PAYLOAD + 4> buffer{};
 
-    ByteWriter writer(buffer.data(), buffer.size());
+    ByteWriter writer(buffer.data(), recordSize);
     writer.writeU32(WAL_MAGIC);
     writer.writeU8(WAL_VERSION);
     writer.writeU8(recordKind);
@@ -75,7 +77,7 @@ bool WalWriter::append(std::uint64_t commandSeq, std::uint64_t timestamp, const 
         // A returning hook is unsupported; this checkpoint is for process interruption.
         return false;
     }
-    std::size_t totalBytes = buffer.size();
+    std::size_t totalBytes = recordSize;
     const std::uint8_t* ptr = buffer.data();
     while (totalBytes > 0) {
         ssize_t written = ::write(fd_, ptr, totalBytes);
@@ -88,13 +90,13 @@ bool WalWriter::append(std::uint64_t commandSeq, std::uint64_t timestamp, const 
         totalBytes -= static_cast<std::size_t>(written);
     }
 
-    position_ += buffer.size();
+    position_ += recordSize;
     return true;
 }
 
 bool WalWriter::appendNewOrder(std::uint64_t commandSeq, std::uint64_t timestamp,
                                const NewOrderPayload& payload) {
-    std::vector<std::uint8_t> buf(sizeof(NewOrderPayload));
+    std::array<std::uint8_t, sizeof(NewOrderPayload)> buf{};
     std::size_t sz = Codec::encodeNewOrder(payload, buf.data(), buf.size());
     if (sz == 0)
         return false;
@@ -104,7 +106,7 @@ bool WalWriter::appendNewOrder(std::uint64_t commandSeq, std::uint64_t timestamp
 
 bool WalWriter::appendCancelOrder(std::uint64_t commandSeq, std::uint64_t timestamp,
                                   const CancelOrderPayload& payload) {
-    std::vector<std::uint8_t> buf(sizeof(CancelOrderPayload));
+    std::array<std::uint8_t, sizeof(CancelOrderPayload)> buf{};
     std::size_t sz = Codec::encodeCancelOrder(payload, buf.data(), buf.size());
     if (sz == 0)
         return false;
@@ -114,7 +116,7 @@ bool WalWriter::appendCancelOrder(std::uint64_t commandSeq, std::uint64_t timest
 
 bool WalWriter::appendReplaceOrder(std::uint64_t commandSeq, std::uint64_t timestamp,
                                    const ReplaceOrderPayload& payload) {
-    std::vector<std::uint8_t> buf(sizeof(ReplaceOrderPayload));
+    std::array<std::uint8_t, sizeof(ReplaceOrderPayload)> buf{};
     std::size_t sz = Codec::encodeReplaceOrder(payload, buf.data(), buf.size());
     if (sz == 0)
         return false;
@@ -124,7 +126,7 @@ bool WalWriter::appendReplaceOrder(std::uint64_t commandSeq, std::uint64_t times
 
 bool WalWriter::appendMassCancel(std::uint64_t commandSeq, std::uint64_t timestamp,
                                  const MassCancelPayload& payload) {
-    std::vector<std::uint8_t> buf(sizeof(MassCancelPayload));
+    std::array<std::uint8_t, sizeof(MassCancelPayload)> buf{};
     std::size_t sz = Codec::encodeMassCancel(payload, buf.data(), buf.size());
     if (sz == 0)
         return false;

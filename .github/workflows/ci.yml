@@ -40,6 +40,7 @@ jobs:
           make test CMAKE_FLAGS='-DCMAKE_CXX_COMPILER=${{ matrix.compiler }}' 2>&1 | tee artifacts/ci/test.log
           python3 tools/check_headers.py --compiler '${{ matrix.compiler }}' 2>&1 | tee artifacts/ci/headers.log
           make demo 2>&1 | tee artifacts/ci/demo.log
+          build/lockstep_wal_allocations 2>&1 | tee artifacts/ci/wal-allocations.log
       - name: Smoke-test the detached installed applications
         shell: bash
         run: |
