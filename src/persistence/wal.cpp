@@ -47,7 +47,7 @@ WalWriter::~WalWriter() {
 
 bool WalWriter::append(std::uint64_t commandSeq, std::uint64_t timestamp, const std::uint8_t* data,
                        std::size_t length, std::uint8_t recordKind) {
-    if (fd_ < 0 || length > WAL_MAX_PAYLOAD) {
+    if (fd_ < 0 || length > WAL_MAX_PAYLOAD || (length > 0 && data == nullptr)) {
         return false;
     }
 
@@ -71,10 +71,13 @@ bool WalWriter::append(std::uint64_t commandSeq, std::uint64_t timestamp, const 
 
     if (interruptionHook_) {
         const auto cut = WAL_HEADER_SIZE + length / 2;
-        if (::write(fd_, buffer.data(), cut) != static_cast<ssize_t>(cut))
+        if (::write(fd_, buffer.data(), cut) != static_cast<ssize_t>(cut)) {
+            close();
             return false;
+        }
         interruptionHook_();
-        // A returning hook is unsupported; this checkpoint is for process interruption.
+        // Preserve the incomplete tail for recovery, but never append beyond it.
+        close();
         return false;
     }
     std::size_t totalBytes = recordSize;
@@ -84,6 +87,8 @@ bool WalWriter::append(std::uint64_t commandSeq, std::uint64_t timestamp, const 
         if (written < 0 && errno == EINTR)
             continue;
         if (written <= 0) {
+            // An earlier short write may already have left an incomplete record.
+            close();
             return false;
         }
         ptr += written;

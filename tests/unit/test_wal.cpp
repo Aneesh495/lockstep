@@ -91,10 +91,69 @@ void testWalEmptyFile() {
     std::cout << "  [PASS] WAL empty file read\n";
 }
 
+void testRejectedNullPayloadDoesNotAppend() {
+    std::string path = "/tmp/lockstep_null_payload.wal";
+    std::filesystem::remove(path);
+    {
+        lockstep::WalWriter writer(path);
+        TEST_ASSERT(writer.isOpen());
+        const auto kind = static_cast<std::uint8_t>(lockstep::MessageType::CancelOrder);
+        TEST_ASSERT(!writer.append(1, 100, nullptr, sizeof(lockstep::CancelOrderPayload), kind));
+        TEST_ASSERT(writer.position() == 0);
+        TEST_ASSERT(std::filesystem::file_size(path) == 0);
+        lockstep::CancelOrderPayload valid{};
+        TEST_ASSERT(writer.appendCancelOrder(2, 200, valid));
+        TEST_ASSERT(writer.sync());
+    }
+    {
+        lockstep::WalReader reader(path);
+        lockstep::WalRecord record;
+        TEST_ASSERT(reader.readRecord(record) == lockstep::WalStatus::Ok);
+        TEST_ASSERT(record.commandSeq == 2);
+        TEST_ASSERT(reader.readRecord(record) == lockstep::WalStatus::CleanEof);
+    }
+    std::filesystem::remove(path);
+}
+
+void testReturningInterruptionClosesWriter() {
+    std::string path = "/tmp/lockstep_returned_hook.wal";
+    std::filesystem::remove(path);
+    std::uint64_t prefix = 0;
+    {
+        lockstep::WalWriter writer(path);
+        lockstep::CancelOrderPayload valid{};
+        TEST_ASSERT(writer.appendCancelOrder(1, 100, valid));
+        prefix = writer.position();
+        bool interrupted = false;
+        writer.setInterruptionHook([&] { interrupted = true; });
+        TEST_ASSERT(!writer.appendCancelOrder(2, 200, valid));
+        TEST_ASSERT(interrupted);
+        TEST_ASSERT(!writer.isOpen());
+        TEST_ASSERT(writer.position() == prefix);
+        const auto tailSize = std::filesystem::file_size(path);
+        TEST_ASSERT(tailSize > prefix);
+        writer.setInterruptionHook({});
+        TEST_ASSERT(!writer.appendCancelOrder(3, 300, valid));
+        TEST_ASSERT(!writer.sync());
+        TEST_ASSERT(std::filesystem::file_size(path) == tailSize);
+    }
+    {
+        lockstep::WalReader reader(path);
+        lockstep::WalRecord record;
+        TEST_ASSERT(reader.readRecord(record) == lockstep::WalStatus::Ok);
+        TEST_ASSERT(record.commandSeq == 1);
+        TEST_ASSERT(reader.readRecord(record) == lockstep::WalStatus::IncompleteTail);
+        TEST_ASSERT(reader.position() == prefix);
+    }
+    std::filesystem::remove(path);
+}
+
 }  // namespace
 
 int runWalTests() {
     testWalWriterAndReaderLifecycle();
     testWalEmptyFile();
+    testRejectedNullPayloadDoesNotAppend();
+    testReturningInterruptionClosesWriter();
     return 0;
 }
