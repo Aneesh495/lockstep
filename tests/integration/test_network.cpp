@@ -1,5 +1,6 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #include <chrono>
@@ -15,6 +16,7 @@
     } while (0)
 #include <iostream>
 #include <thread>
+#include <utility>
 #include <vector>
 #include "lockstep/common/endian.hpp"
 #include "lockstep/network/feed_arbiter.hpp"
@@ -370,6 +372,71 @@ void testTcpFrameFragmentation() {
     std::cout << "    [PASS] Frame fragmentation parsing\\n";
 }
 
+void testTcpResponseBurst() {
+    TcpGateway gateway(0, 1);
+    TEST_ASSERT(gateway.start());
+    int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    TEST_ASSERT(fd >= 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = htons(gateway.port());
+    TEST_ASSERT(::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+
+    FrameHeader request;
+    request.setMessageType(MessageType::Heartbeat);
+    request.setSequence(1);
+    std::vector<uint8_t> frame(FrameHeader::SIZE);
+    request.serialize(frame.data(), frame.size());
+    TEST_ASSERT(::write(fd, frame.data(), frame.size()) == static_cast<ssize_t>(frame.size()));
+    CommandMessage cmd;
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    bool received = false;
+    while (!(received = gateway.commandQueue().tryPop(cmd)) &&
+           std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::yield();
+    }
+    TEST_ASSERT(received);
+    std::this_thread::sleep_for(std::chrono::milliseconds(3));
+
+    constexpr std::size_t count = 64;
+    constexpr std::size_t frameSize = FrameHeader::SIZE + MAX_PAYLOAD_SIZE;
+    for (std::size_t i = 0; i < count; ++i) {
+        ResponseMessage response;
+        response.clientId = cmd.clientId;
+        response.type = MessageType::HeartbeatAck;
+        response.engineSeq = i + 1;
+        response.payload.assign(MAX_PAYLOAD_SIZE, static_cast<uint8_t>(i));
+        TEST_ASSERT(gateway.responseQueue().tryPush(std::move(response)));
+    }
+    std::vector<uint8_t> bytes;
+    bytes.reserve(count * frameSize);
+    deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (bytes.size() < count * frameSize && std::chrono::steady_clock::now() < deadline) {
+        pollfd ready{fd, POLLIN, 0};
+        if (::poll(&ready, 1, 50) <= 0)
+            continue;
+        uint8_t buffer[4096];
+        auto n = ::read(fd, buffer, sizeof(buffer));
+        if (n <= 0)
+            break;
+        bytes.insert(bytes.end(), buffer, buffer + n);
+    }
+    std::cout << "    TCP response burst: " << bytes.size() << " of " << count * frameSize
+              << " bytes received\n";
+    TEST_ASSERT(bytes.size() == count * frameSize);
+    for (std::size_t i = 0; i < count; ++i) {
+        auto* start = bytes.data() + i * frameSize;
+        auto header = FrameHeader::parse(start, frameSize);
+        TEST_ASSERT(header && header->sequence() == i + 1);
+        TEST_ASSERT(header->payloadLength() == MAX_PAYLOAD_SIZE);
+        for (std::size_t j = FrameHeader::SIZE; j < frameSize; ++j)
+            TEST_ASSERT(start[j] == static_cast<uint8_t>(i));
+    }
+    ::close(fd);
+    gateway.stop();
+}
+
 int runNetworkTests() {
     std::cout << "Running network integration tests...\n";
 
@@ -382,6 +449,7 @@ int runNetworkTests() {
     testFeedArbiterSnapshotRecovery();
     testFeedArbiterSessionChange();
     testTcpGatewayCreation();
+    testTcpResponseBurst();
     testFrameRoundTrip();
 
     std::cout << "All network integration tests passed!\n";
