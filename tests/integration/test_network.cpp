@@ -1,8 +1,10 @@
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <cerrno>
 #include <chrono>
 #include <cstdlib>
 
@@ -437,6 +439,52 @@ void testTcpResponseBurst() {
     gateway.stop();
 }
 
+void testTcpShortWriteCursor() {
+    int fds[2];
+    TEST_ASSERT(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+    int size = 4096;
+    TEST_ASSERT(::setsockopt(fds[0], SOL_SOCKET, SO_SNDBUF, &size, sizeof(size)) == 0);
+    for (auto fd : fds) {
+        int flags = ::fcntl(fd, F_GETFL, 0);
+        TEST_ASSERT(flags >= 0 && ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0);
+    }
+    ClientConnection connection;
+    connection.socketFd = fds[0];
+    connection.writeBuffer.resize(65536);
+    for (std::size_t i = 0; i < connection.writeBuffer.size(); ++i)
+        connection.writeBuffer[i] = static_cast<uint8_t>(i % 251);
+    const auto expected = connection.writeBuffer;
+    TEST_ASSERT(connection.flushPending());
+    TEST_ASSERT(connection.writeOffset > 0 && connection.hasPendingOutput());
+    const auto firstOffset = connection.writeOffset;
+    TEST_ASSERT(connection.flushPending());
+    TEST_ASSERT(connection.writeOffset >= firstOffset);
+
+    std::vector<uint8_t> observed;
+    observed.reserve(expected.size());
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (observed.size() < expected.size() && std::chrono::steady_clock::now() < deadline) {
+        uint8_t buffer[4096];
+        auto n = ::read(fds[1], buffer, sizeof(buffer));
+        if (n > 0)
+            observed.insert(observed.end(), buffer, buffer + n);
+        else
+            TEST_ASSERT(n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR));
+        pollfd ready{fds[0], POLLOUT, 0};
+        if (connection.hasPendingOutput() && ::poll(&ready, 1, 0) > 0 &&
+            (ready.revents & POLLOUT)) {
+            TEST_ASSERT(connection.flushPending());
+        }
+    }
+    TEST_ASSERT(observed == expected);
+    TEST_ASSERT(!connection.hasPendingOutput() && connection.writeOffset == 0);
+    TEST_ASSERT(connection.writeBuffer.empty());
+    ::close(fds[0]);
+    ::close(fds[1]);
+    std::cout << "    Short-write cursor: " << firstOffset << " then " << observed.size()
+              << " exact bytes\n";
+}
+
 int runNetworkTests() {
     std::cout << "Running network integration tests...\n";
 
@@ -450,6 +498,7 @@ int runNetworkTests() {
     testFeedArbiterSessionChange();
     testTcpGatewayCreation();
     testTcpResponseBurst();
+    testTcpShortWriteCursor();
     testFrameRoundTrip();
 
     std::cout << "All network integration tests passed!\n";
