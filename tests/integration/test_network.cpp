@@ -485,7 +485,6 @@ void testTcpShortWriteCursor() {
               << " exact bytes\n";
 }
 
-
 void testTcpConnectionSlotReuse() {
     TcpGateway gateway(0, 1);
     TEST_ASSERT(gateway.start());
