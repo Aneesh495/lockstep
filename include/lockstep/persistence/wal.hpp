@@ -48,7 +48,8 @@ class WalWriter {
 
     bool isOpen() const { return fd_ >= 0; }
 
-    // Append a command to the WAL. Invalid input leaves it unchanged;
+    // Append a command in a supported payload or legacy frame-sized representation.
+    // Invalid kind or length leaves the WAL unchanged;
     // write failure closes the writer so recovery can inspect any partial tail.
     bool append(std::uint64_t commandSeq, std::uint64_t timestamp, const std::uint8_t* data,
                 std::size_t length, std::uint8_t recordKind = 1);

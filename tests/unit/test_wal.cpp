@@ -1,7 +1,5 @@
-#include <cstdlib>
 #include <array>
-#include <stdexcept>
-#include "lockstep/protocol/frame.hpp"
+#include <cstdlib>
 #include "lockstep/persistence/wal.hpp"
 
 #define TEST_ASSERT(cond)                                                                       \
@@ -151,12 +149,12 @@ void testReturningInterruptionClosesWriter() {
     std::filesystem::remove(path);
 }
 
-
 void testWriterRejectsUnreadableRecordShapes() {
     std::string path = "/tmp/lockstep_invalid_wal_shape.wal";
     std::filesystem::remove(path);
     const auto cancel = static_cast<std::uint8_t>(lockstep::MessageType::CancelOrder);
-    std::array<std::uint8_t, sizeof(lockstep::CancelOrderPayload) + lockstep::FRAME_HEADER_SIZE> bytes{};
+    constexpr auto framedSize = sizeof(lockstep::CancelOrderPayload) + lockstep::FRAME_HEADER_SIZE;
+    std::array<std::uint8_t, framedSize> bytes{};
     {
         lockstep::WalWriter writer(path);
         TEST_ASSERT(writer.isOpen());

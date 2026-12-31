@@ -12,6 +12,25 @@ namespace lockstep {
 
 namespace {
 
+std::size_t commandPayloadLength(std::uint8_t recordKind) {
+    switch (static_cast<MessageType>(recordKind)) {
+        case MessageType::NewOrder:
+            return sizeof(NewOrderPayload);
+        case MessageType::CancelOrder:
+            return sizeof(CancelOrderPayload);
+        case MessageType::ReplaceOrder:
+            return sizeof(ReplaceOrderPayload);
+        case MessageType::MassCancel:
+            return sizeof(MassCancelPayload);
+        default:
+            return 0;
+    }
+}
+
+bool validCommandLength(std::size_t expected, std::size_t length) {
+    return expected != 0 && (length == expected || length == expected + FRAME_HEADER_SIZE);
+}
+
 void syncDirectory(const std::string& path) {
     std::filesystem::path p(path);
     std::string dir = p.parent_path().string();
@@ -47,7 +66,8 @@ WalWriter::~WalWriter() {
 
 bool WalWriter::append(std::uint64_t commandSeq, std::uint64_t timestamp, const std::uint8_t* data,
                        std::size_t length, std::uint8_t recordKind) {
-    if (fd_ < 0 || length > WAL_MAX_PAYLOAD || (length > 0 && data == nullptr)) {
+    if (fd_ < 0 || length > WAL_MAX_PAYLOAD || data == nullptr ||
+        !validCommandLength(commandPayloadLength(recordKind), length)) {
         return false;
     }
 
@@ -239,26 +259,13 @@ WalStatus WalReader::readRecord(WalRecord& record) {
         return lastStatus_;
     }
 
-    std::size_t expectedLength = 0;
-    switch (static_cast<MessageType>(recordKind)) {
-        case MessageType::NewOrder:
-            expectedLength = sizeof(NewOrderPayload);
-            break;
-        case MessageType::CancelOrder:
-            expectedLength = sizeof(CancelOrderPayload);
-            break;
-        case MessageType::ReplaceOrder:
-            expectedLength = sizeof(ReplaceOrderPayload);
-            break;
-        case MessageType::MassCancel:
-            expectedLength = sizeof(MassCancelPayload);
-            break;
-        default:
-            lastStatus_ = WalStatus::InvalidLength;
-            error_ = "Unsupported WAL record kind";
-            return lastStatus_;
+    const auto expectedLength = commandPayloadLength(recordKind);
+    if (expectedLength == 0) {
+        lastStatus_ = WalStatus::InvalidLength;
+        error_ = "Unsupported WAL record kind";
+        return lastStatus_;
     }
-    if (payloadLength != expectedLength && payloadLength != expectedLength + FRAME_HEADER_SIZE) {
+    if (!validCommandLength(expectedLength, payloadLength)) {
         lastStatus_ = WalStatus::InvalidLength;
         error_ = "Invalid WAL command length";
         return lastStatus_;
