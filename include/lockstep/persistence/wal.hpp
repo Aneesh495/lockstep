@@ -66,6 +66,7 @@ class WalWriter {
 
     // Sync to disk
     bool sync();
+    // A throwing interruption hook closes the writer before propagating the exception.
     void setInterruptionHook(std::function<void()> hook) { interruptionHook_ = std::move(hook); }
 
     // Close the WAL

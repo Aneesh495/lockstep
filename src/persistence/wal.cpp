@@ -95,7 +95,14 @@ bool WalWriter::append(std::uint64_t commandSeq, std::uint64_t timestamp, const 
             close();
             return false;
         }
-        interruptionHook_();
+        try {
+            interruptionHook_();
+        } catch (...) {
+            // The bytes already written remain an incomplete tail even if
+            // the fault injector unwinds instead of returning.
+            close();
+            throw;
+        }
         // Preserve the incomplete tail for recovery, but never append beyond it.
         close();
         return false;

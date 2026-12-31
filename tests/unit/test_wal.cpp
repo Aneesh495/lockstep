@@ -1,5 +1,6 @@
 #include <array>
 #include <cstdlib>
+#include <stdexcept>
 #include "lockstep/persistence/wal.hpp"
 
 #define TEST_ASSERT(cond)                                                                       \
@@ -149,6 +150,48 @@ void testReturningInterruptionClosesWriter() {
     std::filesystem::remove(path);
 }
 
+void testThrowingInterruptionClosesWriter() {
+    std::string path = "/tmp/lockstep_throwing_hook.wal";
+    std::filesystem::remove(path);
+    std::uint64_t prefix = 0;
+    {
+        lockstep::WalWriter writer(path);
+        lockstep::CancelOrderPayload valid{};
+        TEST_ASSERT(writer.appendCancelOrder(1, 100, valid));
+        prefix = writer.position();
+        bool interrupted = false;
+        writer.setInterruptionHook([&] {
+            interrupted = true;
+            throw std::runtime_error("interrupted");
+        });
+        bool caught = false;
+        try {
+            (void)writer.appendCancelOrder(2, 200, valid);
+        } catch (const std::runtime_error& ex) {
+            caught = std::string(ex.what()) == "interrupted";
+        }
+        TEST_ASSERT(caught);
+        TEST_ASSERT(interrupted);
+        TEST_ASSERT(!writer.isOpen());
+        TEST_ASSERT(writer.position() == prefix);
+        const auto tailSize = std::filesystem::file_size(path);
+        TEST_ASSERT(tailSize > prefix);
+        writer.setInterruptionHook({});
+        TEST_ASSERT(!writer.appendCancelOrder(3, 300, valid));
+        TEST_ASSERT(!writer.sync());
+        TEST_ASSERT(std::filesystem::file_size(path) == tailSize);
+    }
+    {
+        lockstep::WalReader reader(path);
+        lockstep::WalRecord record;
+        TEST_ASSERT(reader.readRecord(record) == lockstep::WalStatus::Ok);
+        TEST_ASSERT(record.commandSeq == 1);
+        TEST_ASSERT(reader.readRecord(record) == lockstep::WalStatus::IncompleteTail);
+        TEST_ASSERT(reader.position() == prefix);
+    }
+    std::filesystem::remove(path);
+}
+
 void testWriterRejectsUnreadableRecordShapes() {
     std::string path = "/tmp/lockstep_invalid_wal_shape.wal";
     std::filesystem::remove(path);
@@ -190,6 +233,7 @@ int runWalTests() {
     testWalEmptyFile();
     testRejectedNullPayloadDoesNotAppend();
     testReturningInterruptionClosesWriter();
+    testThrowingInterruptionClosesWriter();
     testWriterRejectsUnreadableRecordShapes();
     return 0;
 }
