@@ -178,7 +178,11 @@ void TcpGateway::acceptClient() {
         return;
     }
 
-    if (clients_.size() >= maxClients_) {
+    auto reusable = clients_.begin();
+    while (reusable != clients_.end() && reusable->connected)
+        ++reusable;
+    if (nextClientId_ == INVALID_CLIENT_ID ||
+        (reusable == clients_.end() && clients_.size() >= maxClients_)) {
         ::close(clientFd);
         return;
     }
@@ -195,14 +199,23 @@ void TcpGateway::acceptClient() {
     int flags = fcntl(clientFd, F_GETFL, 0);
     fcntl(clientFd, F_SETFL, flags | O_NONBLOCK);
 
-    ClientConnection client;
+    if (reusable == clients_.end()) {
+        clients_.emplace_back();
+        reusable = clients_.end() - 1;
+    }
+    auto& client = *reusable;
     client.socketFd = clientFd;
-    client.clientId = static_cast<ClientId>(clients_.size() + 1);
+    // A slot is storage, not session identity. Late engine responses retain
+    // the old ID and cannot be routed to the next occupant.
+    client.clientId = nextClientId_++;
+    client.nextClientSeq = 1;
+    client.highWaterMark = 0;
     client.connected = true;
+    client.readBuffer.clear();
+    client.writeBuffer.clear();
+    client.writeOffset = 0;
     client.readBuffer.reserve(65536);
     client.writeBuffer.reserve(MAX_PENDING_OUTPUT);
-
-    clients_.push_back(std::move(client));
 }
 
 void TcpGateway::handleClient(ClientConnection& client) {

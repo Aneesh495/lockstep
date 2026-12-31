@@ -76,6 +76,7 @@ class TcpGateway {
     std::thread thread_;
 
     std::vector<ClientConnection> clients_;
+    ClientId nextClientId_ = 1;
 
     SpscRing<CommandMessage> commandQueue_;
     SpscRing<ResponseMessage> responseQueue_;
