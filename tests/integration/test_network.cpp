@@ -485,6 +485,84 @@ void testTcpShortWriteCursor() {
               << " exact bytes\n";
 }
 
+
+void testTcpConnectionSlotReuse() {
+    TcpGateway gateway(0, 1);
+    TEST_ASSERT(gateway.start());
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = htons(gateway.port());
+    ClientId previous = INVALID_CLIENT_ID;
+    for (uint64_t cycle = 1; cycle <= 4; ++cycle) {
+        int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        TEST_ASSERT(fd >= 0);
+#ifdef SO_NOSIGPIPE
+        int noSignal = 1;
+        TEST_ASSERT(::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, sizeof(noSignal)) == 0);
+#endif
+        TEST_ASSERT(::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+        FrameHeader request;
+        request.setMessageType(MessageType::Heartbeat);
+        request.setSequence(cycle);
+        std::vector<uint8_t> frame(FrameHeader::SIZE);
+        request.serialize(frame.data(), frame.size());
+        int sendFlags = 0;
+#ifdef MSG_NOSIGNAL
+        sendFlags = MSG_NOSIGNAL;
+#endif
+        auto sent = ::send(fd, frame.data(), frame.size(), sendFlags);
+        TEST_ASSERT(sent == static_cast<ssize_t>(frame.size()));
+        CommandMessage cmd;
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        bool received = false;
+        while (!(received = gateway.commandQueue().tryPop(cmd)) &&
+               std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::yield();
+        }
+        std::cout << "    Connection cycle " << cycle << ": command received " << received << "\n";
+        TEST_ASSERT(received && cmd.clientSeq == cycle);
+        TEST_ASSERT(cmd.clientId != previous && cmd.clientId != INVALID_CLIENT_ID);
+        if (previous != INVALID_CLIENT_ID) {
+            ResponseMessage stale;
+            stale.clientId = previous;
+            stale.type = MessageType::HeartbeatAck;
+            stale.engineSeq = 999;
+            TEST_ASSERT(gateway.responseQueue().tryPush(std::move(stale)));
+        }
+        ResponseMessage response;
+        response.clientId = cmd.clientId;
+        response.type = MessageType::HeartbeatAck;
+        response.engineSeq = cycle;
+        TEST_ASSERT(gateway.responseQueue().tryPush(std::move(response)));
+        std::vector<uint8_t> bytes;
+        deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (bytes.size() < FrameHeader::SIZE && std::chrono::steady_clock::now() < deadline) {
+            pollfd ready{fd, POLLIN, 0};
+            if (::poll(&ready, 1, 50) <= 0)
+                continue;
+            uint8_t buffer[128];
+            auto count = ::read(fd, buffer, sizeof(buffer));
+            if (count <= 0)
+                break;
+            bytes.insert(bytes.end(), buffer, buffer + count);
+        }
+        TEST_ASSERT(bytes.size() == FrameHeader::SIZE);
+        auto header = FrameHeader::parse(bytes.data(), bytes.size());
+        TEST_ASSERT(header && header->sequence() == cycle);
+        previous = cmd.clientId;
+        // Wait for the server to observe FIN and close the connection before reuse.
+        TEST_ASSERT(::shutdown(fd, SHUT_WR) == 0);
+        pollfd closed{fd, POLLIN, 0};
+        TEST_ASSERT(::poll(&closed, 1, 2000) > 0);
+        uint8_t byte = 0;
+        TEST_ASSERT(::read(fd, &byte, 1) == 0);
+        ::close(fd);
+    }
+    gateway.stop();
+    std::cout << "    Four connections reused one slot without stale response delivery\n";
+}
+
 int runNetworkTests() {
     std::cout << "Running network integration tests...\n";
 
@@ -499,6 +577,7 @@ int runNetworkTests() {
     testTcpGatewayCreation();
     testTcpResponseBurst();
     testTcpShortWriteCursor();
+    testTcpConnectionSlotReuse();
     testFrameRoundTrip();
 
     std::cout << "All network integration tests passed!\n";
