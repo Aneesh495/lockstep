@@ -428,7 +428,8 @@ bool SnapshotReader::read(MatchingEngine& destination, RiskEngine& destinationRi
         }
         auto& byInstrument = exposure.openByInstrument[order.instrumentId];
         auto& instrumentQty = order.side == Side::Buy ? byInstrument.first : byInstrument.second;
-        auto& totalQty = order.side == Side::Buy ? exposure.openBuyQuantity : exposure.openSellQuantity;
+        auto& totalQty =
+            order.side == Side::Buy ? exposure.openBuyQuantity : exposure.openSellQuantity;
         const auto nextTotal = checkedAdd(totalQty, order.remainingQuantity());
         const auto nextInstrument = checkedAdd(instrumentQty, order.remainingQuantity());
         if (!nextTotal || !nextInstrument) {

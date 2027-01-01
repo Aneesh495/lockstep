@@ -74,9 +74,10 @@ std::pair<bool, RejectionReason> RiskEngine::checkNewOrder(
     // Check max position (worst case)
     Position currentPosition = getOpenPosition(clientId, instrumentId);
     auto instrument = state->openByInstrument.find(instrumentId);
-    Quantity instrumentOpen = instrument == state->openByInstrument.end()
-                                  ? 0
-                                  : (side == Side::Buy ? instrument->second.first : instrument->second.second);
+    Quantity instrumentOpen = 0;
+    if (instrument != state->openByInstrument.end()) {
+        instrumentOpen = side == Side::Buy ? instrument->second.first : instrument->second.second;
+    }
     auto instrumentTotal = checkedAdd(instrumentOpen, quantity);
     if (!instrumentTotal)
         return {false, RejectionReason::MaxPositionExceeded};
@@ -207,8 +208,7 @@ bool RiskEngine::checkInvariants(std::string& error) const {
             sell += open.second;
         }
         if (buy != state.openBuyQuantity || sell != state.openSellQuantity) {
-            error = "Instrument exposure differs from aggregate for client " +
-                    std::to_string(clientId);
+            error = "Instrument exposure mismatch for client " + std::to_string(clientId);
             return false;
         }
         // Check open quantity matches notional
