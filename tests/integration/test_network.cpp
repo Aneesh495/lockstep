@@ -580,7 +580,6 @@ void testTcpConnectionSlotReuse() {
     std::cout << "    Four connections reused one slot without stale response delivery\n";
 }
 
-
 void testRealTCPFrameChecksum() {
     TcpGateway gateway(0, 4);
     TEST_ASSERT(gateway.start());
