@@ -156,6 +156,18 @@ ReferenceBook::Result ReferenceBook::replaceOrder(ClientId clientId, OrderId old
         result.success = true;
         return result;
     }
+    // The reference implementation independently examines the first
+    // contra order before retiring the current order.
+    if (order.side == Side::Buy && !asks_.empty() && newPrice >= asks_.begin()->first &&
+        asks_.begin()->second.front().clientId == clientId) {
+        result.reason = RejectionReason::SelfTradePrevention;
+        return result;
+    }
+    if (order.side == Side::Sell && !bids_.empty() && newPrice <= bids_.begin()->first &&
+        bids_.begin()->second.front().clientId == clientId) {
+        result.reason = RejectionReason::SelfTradePrevention;
+        return result;
+    }
     cancelOrder(clientId, oldOrderId);
     order.orderId = newOrderId;
     order.price = newPrice;

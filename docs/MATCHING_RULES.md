@@ -92,7 +92,7 @@ A replace operation:
 4. If quantity increases: loses priority
 5. If quantity decreases only: keeps priority
 
-Replace is atomic - the old order is removed and new order added in one operation.
+Replace is atomic with respect to validation and zero-fill self-trade rejection. Before retiring the original, the engine checks the first opposing FIFO order at the proposed limit. A zero-fill self-trade rejection preserves the original order ID, quantity, price, and time priority; canceling a same-side order would not change that opposing head. An accepted replacement that executes against another client before reaching its own passive order may retain those fills and cancel the aggressive remainder under the existing self-trade policy. The native regression checks both sides, full resting capacity, exact state digest, and the next actual FIFO fill.
 
 ## Edge Cases
 
