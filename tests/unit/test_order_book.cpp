@@ -197,7 +197,6 @@ void testFullPoolMatching() {
     std::cout << "  [PASS] Matching at full resting-order capacity\n";
 }
 
-
 void testSnapshotInstallValidation() {
     using namespace lockstep;
     for (const auto side : {Side::Buy, Side::Sell}) {
@@ -225,8 +224,10 @@ void testSnapshotInstallValidation() {
             assert(book.checkInvariants(error));
         };
         Order bad = good;
-        bad.clientId = 2; bad.orderId = 2; bad.quantity = 1;
-        reject(bad); // same-side level total would overflow
+        bad.clientId = 2;
+        bad.orderId = 2;
+        bad.quantity = 1;
+        reject(bad);  // same-side level total would overflow
         bad.price = side == Side::Buy ? 149 : 151;
         bad.executedQuantity = 2;
         reject(bad); // unsigned remaining quantity would underflow
@@ -242,9 +243,11 @@ void testSnapshotInstallValidation() {
         bad.status = OrderStatus::Live;
         bad.clientId = INVALID_CLIENT_ID;
         reject(bad);
-        bad.clientId = 2; bad.orderId = INVALID_ORDER_ID;
+        bad.clientId = 2;
+        bad.orderId = INVALID_ORDER_ID;
         reject(bad);
-        bad.orderId = 2; bad.instrumentId = 2;
+        bad.orderId = 2;
+        bad.instrumentId = 2;
         reject(bad);
         bad.instrumentId = 1;
         bad.side = side == Side::Buy ? Side::Sell : Side::Buy;
@@ -254,12 +257,14 @@ void testSnapshotInstallValidation() {
         // A valid partially filled resting order at a different level preserves
         // remaining size; an unfillable FOK cannot partially mutate that book.
         Order partial = good;
-        partial.clientId = 3; partial.orderId = 3;
+        partial.clientId = 3;
+        partial.orderId = 3;
         partial.price = side == Side::Buy ? 149 : 151;
-        partial.quantity = 10; partial.executedQuantity = 4;
+        partial.quantity = 10;
+        partial.executedQuantity = 4;
         partial.status = OrderStatus::PartiallyFilled;
         assert(book.installOrder(partial));
-        assert(book.findOrder(3,3)->get().remainingQuantity() == 6);
+        assert(book.findOrder(3, 3)->get().remainingQuantity() == 6);
         std::string error;
         assert(book.checkInvariants(error));
     }

@@ -731,15 +731,16 @@ void OrderBook::clear() {
 bool OrderBook::installOrder(const Order& order) {
     // A restored book row must be a legal resting order. Validate before
     // subtracting quantities or touching the pool, queue, or occupancy.
-    if (!isValidPrice(order.price) || order.quantity == 0 ||
-        order.executedQuantity >= order.quantity ||
-        order.clientId == INVALID_CLIENT_ID || order.orderId == INVALID_ORDER_ID ||
-        (config_.instrumentId != INVALID_INSTRUMENT_ID &&
-         order.instrumentId != config_.instrumentId) ||
-        (order.side != Side::Buy && order.side != Side::Sell) ||
-        order.tif != TimeInForce::GTC || !order.isActive()) {
+    if (!isValidPrice(order.price) || order.executedQuantity >= order.quantity)
         return false;
-    }
+    if (order.clientId == INVALID_CLIENT_ID || order.orderId == INVALID_ORDER_ID)
+        return false;
+    if (config_.instrumentId != INVALID_INSTRUMENT_ID && order.instrumentId != config_.instrumentId)
+        return false;
+    if (order.side != Side::Buy && order.side != Side::Sell)
+        return false;
+    if (order.tif != TimeInForce::GTC || !order.isActive())
+        return false;
     const auto offset = priceToOffset(order.price);
     const auto& target = order.side == Side::Buy ? bidLevels_[offset] : askLevels_[offset];
     if (wouldOverflowAdd(target.totalQuantity, order.remainingQuantity()) ||
