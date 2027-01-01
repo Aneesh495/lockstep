@@ -227,10 +227,12 @@ void testSnapshotInstallValidation() {
         bad.clientId = 2;
         bad.orderId = 2;
         bad.quantity = 1;
-        reject(bad);  // same-side level total would overflow
+        // same-side level total would overflow
+        reject(bad);
         bad.price = side == Side::Buy ? 149 : 151;
         bad.executedQuantity = 2;
-        reject(bad); // unsigned remaining quantity would underflow
+        // unsigned remaining quantity would underflow
+        reject(bad);
         bad.executedQuantity = 0;
         bad.side = static_cast<Side>(2);
         reject(bad);
@@ -252,7 +254,8 @@ void testSnapshotInstallValidation() {
         bad.instrumentId = 1;
         bad.side = side == Side::Buy ? Side::Sell : Side::Buy;
         bad.price = 150;
-        reject(bad); // cannot restore a crossed book
+        // cannot restore a crossed book
+        reject(bad);
 
         // A valid partially filled resting order at a different level preserves
         // remaining size; an unfillable FOK cannot partially mutate that book.
