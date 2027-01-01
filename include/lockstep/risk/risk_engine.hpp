@@ -4,6 +4,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include "lockstep/common/checked_math.hpp"
 #include "lockstep/common/types.hpp"
 
@@ -22,6 +23,8 @@ struct ClientState {
     Quantity openSellQuantity = 0;
     Notional openBuyNotional = 0;
     Notional openSellNotional = 0;
+    // Derived from resting orders; quantities are (buy, sell) per instrument.
+    std::unordered_map<InstrumentId, std::pair<Quantity, Quantity>> openByInstrument;
 
     // Reserved for pending fills
     Notional reservedBuyNotional = 0;

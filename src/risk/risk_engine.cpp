@@ -73,8 +73,16 @@ std::pair<bool, RejectionReason> RiskEngine::checkNewOrder(
 
     // Check max position (worst case)
     Position currentPosition = getOpenPosition(clientId, instrumentId);
-    Position delta =
-        side == Side::Buy ? static_cast<Position>(newOpenQty) : -static_cast<Position>(newOpenQty);
+    auto instrument = state->openByInstrument.find(instrumentId);
+    Quantity instrumentOpen = 0;
+    if (instrument != state->openByInstrument.end()) {
+        instrumentOpen = side == Side::Buy ? instrument->second.first : instrument->second.second;
+    }
+    auto instrumentTotal = checkedAdd(instrumentOpen, quantity);
+    if (!instrumentTotal)
+        return {false, RejectionReason::MaxPositionExceeded};
+    Position delta = side == Side::Buy ? static_cast<Position>(*instrumentTotal)
+                                       : -static_cast<Position>(*instrumentTotal);
     auto worst = checkedAdd(currentPosition, delta);
     if (!worst)
         return {false, RejectionReason::MaxPositionExceeded};
@@ -106,6 +114,10 @@ void RiskEngine::reserveOrder(ClientId clientId, InstrumentId instrumentId, Side
     Notional notional = computeNotional(price, quantity);
 
     state->openOrderCount++;
+    if (quantity != 0) {
+        auto& byInstrument = state->openByInstrument[instrumentId];
+        (side == Side::Buy ? byInstrument.first : byInstrument.second) += quantity;
+    }
 
     if (side == Side::Buy) {
         state->openBuyQuantity += quantity;
@@ -126,6 +138,13 @@ void RiskEngine::releaseOrder(ClientId clientId, InstrumentId instrumentId, Side
 
     if (removesOrder && state->openOrderCount > 0) {
         state->openOrderCount--;
+    }
+    auto it = state->openByInstrument.find(instrumentId);
+    if (it != state->openByInstrument.end()) {
+        auto& open = side == Side::Buy ? it->second.first : it->second.second;
+        open = open > quantity ? open - quantity : 0;
+        if (it->second.first == 0 && it->second.second == 0)
+            state->openByInstrument.erase(it);
     }
 
     if (side == Side::Buy) {
@@ -163,6 +182,7 @@ void RiskEngine::onMassCancel(ClientId clientId) {
     state->openSellQuantity = 0;
     state->openBuyNotional = 0;
     state->openSellNotional = 0;
+    state->openByInstrument.clear();
 }
 
 ClientState* RiskEngine::getClientState(ClientId clientId) {
@@ -181,6 +201,16 @@ void RiskEngine::setKillSwitch(bool active) {
 
 bool RiskEngine::checkInvariants(std::string& error) const {
     for (const auto& [clientId, state] : clients_) {
+        std::uint64_t buy = 0, sell = 0;
+        for (const auto& [instrument, open] : state.openByInstrument) {
+            (void)instrument;
+            buy += open.first;
+            sell += open.second;
+        }
+        if (buy != state.openBuyQuantity || sell != state.openSellQuantity) {
+            error = "Instrument exposure mismatch for client " + std::to_string(clientId);
+            return false;
+        }
         // Check open quantity matches notional
         if (state.openBuyQuantity > 0 && state.openBuyNotional <= 0) {
             error = "Open buy quantity but no notional for client " + std::to_string(clientId);
