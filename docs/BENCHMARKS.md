@@ -77,3 +77,20 @@ python3 tools/benchmark_loopback.py --bin-dir /tmp/lockstep-profile/bin --pairs 
 ```
 
 The harness verifies exact acknowledgment sequence, independently parses every WAL header, payload identity and CRC32C, then invokes the actual replay binary and checks record count, final empty order book, byte count and digests. A corrupted copy must fail replay. Fresh repetitions must produce the same WAL and recovered digests. CI runs a smaller two-repetition workload without any wall-clock performance threshold. Reports keep this measured scope separate from the in-process matching microbenchmark.
+
+### Warmed pre-trade risk allocations
+
+The assertion-enabled native `risk_allocations` test uses the same global
+allocation hook as the WAL and benchmark executables. It warms four
+client/instrument buckets, then executes 4,096 matched reserve/check/
+release-or-mass-cancel cycles with fixed quantities and exact position-limit
+controls. The preceding implementation allocated 4,096 times because it
+erased every zero-exposure bucket. The candidate retains at most 64 empty
+warmed buckets per client (live exposure is never capped or evicted), avoids
+a second client hash lookup inside the same check, and requires zero
+allocations in this particular warmed workload. Higher cardinality remains
+valid; a mass cancel above the bound releases the larger map. Snapshot
+recovery reconstructs live exposure, not optional warm entries. The hook
+probe verifies the counter is connected; the measured scope excludes setup
+and printing. Allocation counts are not elapsed latency or exchange-level
+throughput, and a new or unwarmed instrument may still allocate.
