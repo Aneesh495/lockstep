@@ -1,9 +1,11 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
+#include "lockstep/common/crc32c.hpp"
 #include "lockstep/common/endian.hpp"
 #include "lockstep/common/types.hpp"
 
@@ -112,6 +114,27 @@ class FrameHeader {
         header.crc32c_ = crc32c;
 
         return header;
+    }
+
+    // Compute the exact wire checksum without copying the payload. The
+    // stored checksum bytes are always treated as zero, including on receive.
+    static std::optional<std::uint32_t> wireChecksum(std::span<const std::uint8_t> header,
+                                                     std::span<const std::uint8_t> payload) {
+        if (header.size() != SIZE || payload.size() > MAX_PAYLOAD_SIZE)
+            return std::nullopt;
+        constexpr std::array<std::uint8_t, 4> zeros{};
+        auto crc = Crc32C::compute(0xFFFFFFFFU, header.first(32));
+        crc = Crc32C::compute(crc, zeros);
+        crc = Crc32C::compute(crc, header.subspan(36));
+        return Crc32C::compute(crc, payload) ^ 0xFFFFFFFFU;
+    }
+
+    bool verifyChecksum(std::span<const std::uint8_t> header,
+                        std::span<const std::uint8_t> payload) const {
+        if (payload.size() != payloadLength_)
+            return false;
+        auto expected = wireChecksum(header, payload);
+        return expected && *expected == crc32c_;
     }
 
     // Serialize header to bytes

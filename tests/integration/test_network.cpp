@@ -28,6 +28,17 @@
 
 using namespace lockstep;
 
+static uint32_t referenceFrameCRC(const uint8_t* bytes, size_t size) {
+    uint32_t crc = 0xFFFFFFFFU;
+    for (size_t i = 0; i < size; ++i) {
+        const uint8_t byte = i >= 32 && i < 36 ? 0 : bytes[i];
+        crc ^= byte;
+        for (int bit = 0; bit < 8; ++bit)
+            crc = (crc >> 1U) ^ ((crc & 1U) ? 0x82F63B78U : 0U);
+    }
+    return crc ^ 0xFFFFFFFFU;
+}
+
 // Test 2: TCP Frame Coalescing - multiple frames in one read
 void testTcpFrameCoalescing() {
     std::cout << "  Testing TCP frame coalescing...\n";
@@ -300,7 +311,10 @@ void testTcpGatewayCreation() {
         FrameHeader h;
         h.setMessageType(MessageType::Heartbeat);
         h.setSequence(i + 1);
-        h.serialize(frames.data() + i * FrameHeader::SIZE, FrameHeader::SIZE);
+        auto* wire = frames.data() + i * FrameHeader::SIZE;
+        h.serialize(wire, FrameHeader::SIZE);
+        h.setCrc32c(referenceFrameCRC(wire, FrameHeader::SIZE));
+        h.serialize(wire, FrameHeader::SIZE);
     }
     TEST_ASSERT(::write(fd, frames.data(), 7) == 7);
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -389,6 +403,8 @@ void testTcpResponseBurst() {
     request.setMessageType(MessageType::Heartbeat);
     request.setSequence(1);
     std::vector<uint8_t> frame(FrameHeader::SIZE);
+    request.serialize(frame.data(), frame.size());
+    request.setCrc32c(referenceFrameCRC(frame.data(), frame.size()));
     request.serialize(frame.data(), frame.size());
     TEST_ASSERT(::write(fd, frame.data(), frame.size()) == static_cast<ssize_t>(frame.size()));
     CommandMessage cmd;
@@ -506,6 +522,8 @@ void testTcpConnectionSlotReuse() {
         request.setSequence(cycle);
         std::vector<uint8_t> frame(FrameHeader::SIZE);
         request.serialize(frame.data(), frame.size());
+        request.setCrc32c(referenceFrameCRC(frame.data(), frame.size()));
+        request.serialize(frame.data(), frame.size());
         int sendFlags = 0;
 #ifdef MSG_NOSIGNAL
         sendFlags = MSG_NOSIGNAL;
@@ -562,6 +580,107 @@ void testTcpConnectionSlotReuse() {
     std::cout << "    Four connections reused one slot without stale response delivery\n";
 }
 
+void testRealTCPFrameChecksum() {
+    TcpGateway gateway(0, 4);
+    TEST_ASSERT(gateway.start());
+    const auto connectClient = [&] {
+        int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        TEST_ASSERT(fd >= 0);
+#ifdef SO_NOSIGPIPE
+        int noSignal = 1;
+        TEST_ASSERT(::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, sizeof(noSignal)) == 0);
+#endif
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = htons(gateway.port());
+        TEST_ASSERT(::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+        return fd;
+    };
+    const auto makeFrame = [](uint64_t sequence) {
+        FrameHeader header;
+        header.setMessageType(MessageType::Heartbeat);
+        header.setSequence(sequence);
+        header.setPayloadLength(3);
+        std::vector<uint8_t> bytes(FrameHeader::SIZE + 3, 0);
+        header.serialize(bytes.data(), bytes.size());
+        bytes[FrameHeader::SIZE] = 9;
+        bytes[FrameHeader::SIZE + 1] = 8;
+        bytes[FrameHeader::SIZE + 2] = 7;
+        header.setCrc32c(referenceFrameCRC(bytes.data(), bytes.size()));
+        header.serialize(bytes.data(), bytes.size());
+        return bytes;
+    };
+    const int healthy = connectClient();
+    auto frame = makeFrame(1);
+    TEST_ASSERT(::write(healthy, frame.data(), 11) == 11);
+    TEST_ASSERT(::write(healthy, frame.data() + 11, frame.size() - 11) ==
+                static_cast<ssize_t>(frame.size() - 11));
+    CommandMessage cmd;
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    bool received = false;
+    while (!(received = gateway.commandQueue().tryPop(cmd)) &&
+           std::chrono::steady_clock::now() < deadline)
+        std::this_thread::yield();
+    TEST_ASSERT(received && cmd.clientSeq == 1 && cmd.payload == std::vector<uint8_t>({9, 8, 7}));
+    ResponseMessage response;
+    response.clientId = cmd.clientId;
+    response.type = MessageType::HeartbeatAck;
+    response.engineSeq = 42;
+    response.payload = {3, 1, 4};
+    TEST_ASSERT(gateway.responseQueue().tryPush(std::move(response)));
+    std::vector<uint8_t> reply;
+    deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (reply.size() < frame.size() && std::chrono::steady_clock::now() < deadline) {
+        pollfd ready{healthy, POLLIN, 0};
+        if (::poll(&ready, 1, 50) <= 0)
+            continue;
+        uint8_t buffer[128];
+        auto n = ::read(healthy, buffer, sizeof(buffer));
+        if (n <= 0)
+            break;
+        reply.insert(reply.end(), buffer, buffer + n);
+    }
+    TEST_ASSERT(reply.size() == frame.size());
+    auto hdr = FrameHeader::parse(reply.data(), reply.size());
+    TEST_ASSERT(hdr && hdr->sequence() == 42 && hdr->payloadLength() == 3);
+    const bool responseChecksum = hdr->crc32c() == referenceFrameCRC(reply.data(), reply.size());
+
+    unsigned corruptAccepted = 0;
+    unsigned disconnected = 0;
+    for (size_t flip : {size_t{FrameHeader::SIZE}, size_t{23}, size_t{32}}) {
+        const int fd = connectClient();
+        auto corrupt = makeFrame(2);
+        corrupt[flip] ^= 1;
+        const auto written = ::write(fd, corrupt.data(), corrupt.size());
+        TEST_ASSERT(written == static_cast<ssize_t>(corrupt.size()));
+        pollfd ready{fd, POLLIN, 0};
+        if (::poll(&ready, 1, 300) > 0) {
+            uint8_t byte = 0;
+            if (::read(fd, &byte, 1) == 0)
+                ++disconnected;
+        }
+        while (gateway.commandQueue().tryPop(cmd))
+            ++corruptAccepted;
+        ::close(fd);
+    }
+    // The other connection remains usable independently of invalid sessions.
+    auto again = makeFrame(7);
+    TEST_ASSERT(::write(healthy, again.data(), again.size()) == static_cast<ssize_t>(again.size()));
+    deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    received = false;
+    while (!(received = gateway.commandQueue().tryPop(cmd)) &&
+           std::chrono::steady_clock::now() < deadline)
+        std::this_thread::yield();
+    TEST_ASSERT(received && cmd.clientSeq == 7);
+    ::close(healthy);
+    gateway.stop();
+    std::cout << "    CRC control: response valid=" << responseChecksum;
+    std::cout << " corrupt accepted=" << corruptAccepted;
+    std::cout << " corrupt disconnected=" << disconnected << std::endl;
+    TEST_ASSERT(responseChecksum && corruptAccepted == 0 && disconnected == 3);
+}
+
 int runNetworkTests() {
     std::cout << "Running network integration tests...\n";
 
@@ -577,6 +696,7 @@ int runNetworkTests() {
     testTcpResponseBurst();
     testTcpShortWriteCursor();
     testTcpConnectionSlotReuse();
+    testRealTCPFrameChecksum();
     testFrameRoundTrip();
 
     std::cout << "All network integration tests passed!\n";
