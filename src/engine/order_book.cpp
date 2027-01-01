@@ -566,8 +566,8 @@ OrderBook::Result OrderBook::matchOrder(Order& aggressor) {
     return result;
 }
 
-void OrderBook::applyFill(Order& aggressor, PriceLevel& level, SlotIndex slot,
-                          Quantity fillQty, Result& result) {
+void OrderBook::applyFill(Order& aggressor, PriceLevel& level, SlotIndex slot, Quantity fillQty,
+                          Result& result) {
     Order& passive = orderPool_[slot];
     assert(level.head == slot && fillQty > 0);
     assert(fillQty <= passive.remainingQuantity() && fillQty <= aggressor.remainingQuantity());

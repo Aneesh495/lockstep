@@ -170,8 +170,8 @@ class OrderBook {
     bool buildFokPlan(const Order& aggressor, std::vector<PlannedFill>* plan) const;
     Result executeFokPlan(Order& aggressor);
     Result matchOrder(Order& aggressor);
-    void applyFill(Order& aggressor, PriceLevel& level, SlotIndex slot,
-                   Quantity quantity, Result& result);
+    void applyFill(Order& aggressor, PriceLevel& level, SlotIndex slot, Quantity quantity,
+                   Result& result);
     void clearEmptyOpposingLevel(Side aggressorSide, PriceOffset offset);
 
     // Self-trade prevention

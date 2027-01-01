@@ -390,7 +390,8 @@ void testFokAtomicPriceTimeOracle() {
                                 assert(!passive);
                             } else {
                                 assert(passive);
-                                assert(passive->get().remainingQuantity() == quantities[i] - fills[i]);
+                                const auto expected = quantities[i] - fills[i];
+                                assert(passive->get().remainingQuantity() == expected);
                             }
                         }
                         assert(output == res.matches.size());
