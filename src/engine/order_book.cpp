@@ -729,7 +729,25 @@ void OrderBook::clear() {
 }
 
 bool OrderBook::installOrder(const Order& order) {
-    if (!isValidPrice(order.price) || order.quantity == 0 || order.remainingQuantity() == 0) {
+    // A restored book row must be a legal resting order. Validate before
+    // subtracting quantities or touching the pool, queue, or occupancy.
+    if (!isValidPrice(order.price) || order.executedQuantity >= order.quantity)
+        return false;
+    if (order.clientId == INVALID_CLIENT_ID || order.orderId == INVALID_ORDER_ID)
+        return false;
+    if (config_.instrumentId != INVALID_INSTRUMENT_ID && order.instrumentId != config_.instrumentId)
+        return false;
+    if (order.side != Side::Buy && order.side != Side::Sell)
+        return false;
+    if (order.tif != TimeInForce::GTC || !order.isActive())
+        return false;
+    const auto offset = priceToOffset(order.price);
+    const auto& target = order.side == Side::Buy ? bidLevels_[offset] : askLevels_[offset];
+    if (wouldOverflowAdd(target.totalQuantity, order.remainingQuantity()) ||
+        (order.side == Side::Buy && bestAskOffset_ != INVALID_PRICE_OFFSET &&
+         offset >= bestAskOffset_) ||
+        (order.side == Side::Sell && bestBidOffset_ != INVALID_PRICE_OFFSET &&
+         offset <= bestBidOffset_)) {
         return false;
     }
     OrderKey key{order.clientId, order.orderId};
@@ -744,9 +762,6 @@ bool OrderBook::installOrder(const Order& order) {
 
     Order& newOrder = orderPool_[slot];
     newOrder = order;
-    newOrder.status = OrderStatus::Live;
-
-    PriceOffset offset = priceToOffset(order.price);
     newOrder.priceLevelOffset = offset;
 
     PriceLevel& level = (order.side == Side::Buy) ? bidLevels_[offset] : askLevels_[offset];

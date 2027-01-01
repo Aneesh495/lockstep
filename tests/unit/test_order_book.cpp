@@ -1,5 +1,6 @@
 #include <cassert>
 #include <iostream>
+#include <limits>
 #include "lockstep/engine/order_book.hpp"
 
 namespace {
@@ -196,6 +197,83 @@ void testFullPoolMatching() {
     std::cout << "  [PASS] Matching at full resting-order capacity\n";
 }
 
+void testSnapshotInstallValidation() {
+    using namespace lockstep;
+    for (const auto side : {Side::Buy, Side::Sell}) {
+        auto config = makeTestConfig();
+        config.maxOrders = 8;
+        OrderBook book(config);
+        Order good;
+        good.instrumentId = config.instrumentId;
+        good.clientId = 1;
+        good.orderId = 1;
+        good.side = side;
+        good.price = 150;
+        good.quantity = std::numeric_limits<Quantity>::max();
+        good.status = OrderStatus::Live;
+        assert(book.installOrder(good));
+
+        const auto digest = book.computeDigest();
+        const auto next = book.nextMatchId();
+        auto reject = [&](Order bad) {
+            assert(!book.installOrder(bad));
+            assert(book.computeDigest() == digest);
+            assert(book.orderCount() == 1);
+            assert(book.nextMatchId() == next);
+            std::string error;
+            assert(book.checkInvariants(error));
+        };
+        Order bad = good;
+        bad.clientId = 2;
+        bad.orderId = 2;
+        bad.quantity = 1;
+        // same-side level total would overflow
+        reject(bad);
+        bad.price = side == Side::Buy ? 149 : 151;
+        bad.executedQuantity = 2;
+        // unsigned remaining quantity would underflow
+        reject(bad);
+        bad.executedQuantity = 0;
+        bad.side = static_cast<Side>(2);
+        reject(bad);
+        bad.side = side;
+        bad.tif = TimeInForce::IOC;
+        reject(bad);
+        bad.tif = TimeInForce::GTC;
+        bad.status = OrderStatus::Canceled;
+        reject(bad);
+        bad.status = OrderStatus::Live;
+        bad.clientId = INVALID_CLIENT_ID;
+        reject(bad);
+        bad.clientId = 2;
+        bad.orderId = INVALID_ORDER_ID;
+        reject(bad);
+        bad.orderId = 2;
+        bad.instrumentId = 2;
+        reject(bad);
+        bad.instrumentId = 1;
+        bad.side = side == Side::Buy ? Side::Sell : Side::Buy;
+        bad.price = 150;
+        // cannot restore a crossed book
+        reject(bad);
+
+        // A valid partially filled resting order at a different level preserves
+        // remaining size; an unfillable FOK cannot partially mutate that book.
+        Order partial = good;
+        partial.clientId = 3;
+        partial.orderId = 3;
+        partial.price = side == Side::Buy ? 149 : 151;
+        partial.quantity = 10;
+        partial.executedQuantity = 4;
+        partial.status = OrderStatus::PartiallyFilled;
+        assert(book.installOrder(partial));
+        assert(book.findOrder(3, 3)->get().remainingQuantity() == 6);
+        std::string error;
+        assert(book.checkInvariants(error));
+    }
+    std::cout << "  [PASS] Snapshot resting order validation and atomic rejection\n";
+}
+
 }  // namespace
 
 int runOrderBookTests() {
@@ -205,5 +283,6 @@ int runOrderBookTests() {
     testReplace();
     testCrossedBook();
     testFullPoolMatching();
+    testSnapshotInstallValidation();
     return 0;
 }
