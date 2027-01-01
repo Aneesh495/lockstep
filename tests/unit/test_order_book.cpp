@@ -104,6 +104,59 @@ void testReplace() {
     std::cout << "  [PASS] Order book replace\n";
 }
 
+void testRejectedReplacePreservesOriginalPriority() {
+    bool valid = true;
+    for (const auto side : {lockstep::Side::Buy, lockstep::Side::Sell}) {
+        auto config = makeTestConfig();
+        config.maxOrders = 3;
+        lockstep::OrderBook book(config);
+        const auto opposite =
+            side == lockstep::Side::Buy ? lockstep::Side::Sell : lockstep::Side::Buy;
+        const lockstep::Price crossing = side == lockstep::Side::Buy ? 160 : 140;
+        auto add = [&](lockstep::ClientId client, lockstep::OrderId id, lockstep::Side dir,
+                       lockstep::Price price) {
+            lockstep::Order order;
+            order.clientId = client;
+            order.orderId = id;
+            order.instrumentId = 1;
+            order.side = dir;
+            order.price = price;
+            order.quantity = 10;
+            assert(book.newOrder(order).success);
+        };
+        add(1, 1, side, 150);
+        add(2, 2, side, 150);
+        add(1, 3, opposite, crossing);
+        const auto before = book.computeDigest();
+        const auto rejected = book.replaceOrder(1, 1, 4, crossing, 10);
+        const auto original = book.findOrder(1, 1);
+        if (rejected.success || rejected.reason != lockstep::RejectionReason::SelfTradePrevention ||
+            !rejected.matches.empty() || !original || book.findOrder(1, 4) ||
+            book.computeDigest() != before || book.orderCount() != 3) {
+            std::cerr << "Rejected self-trade replace changed the original book\n";
+            valid = false;
+        }
+        lockstep::Order taker;
+        taker.clientId = 3;
+        taker.orderId = 5;
+        taker.instrumentId = 1;
+        taker.side = opposite;
+        taker.price = 150;
+        taker.quantity = 10;
+        taker.tif = lockstep::TimeInForce::IOC;
+        const auto fill = book.newOrder(taker);
+        if (!fill.success || fill.filledQuantity != 10 || fill.matches.size() != 1 ||
+            fill.matches[0].passiveOrderId != 1) {
+            std::cerr << "Rejected replace lost original FIFO priority\n";
+            valid = false;
+        }
+        std::string error;
+        assert(book.checkInvariants(error));
+    }
+    assert(valid);
+    std::cout << "  [PASS] Rejected replace preserves original and FIFO\n";
+}
+
 void testCrossedBook() {
     auto config = makeTestConfig();
     lockstep::OrderBook book(config);
@@ -281,6 +334,7 @@ int runOrderBookTests() {
     testMatching();
     testCancel();
     testReplace();
+    testRejectedReplacePreservesOriginalPriority();
     testCrossedBook();
     testFullPoolMatching();
     testSnapshotInstallValidation();
