@@ -1,6 +1,9 @@
 #include <cassert>
 #include <iostream>
 #include <limits>
+#include <array>
+#include <algorithm>
+#include <vector>
 #include "lockstep/engine/order_book.hpp"
 #include "lockstep/engine/reference_book.hpp"
 
@@ -261,6 +264,137 @@ void testFullPoolMatching() {
     std::cout << "  [PASS] Matching at full resting-order capacity\n";
 }
 
+void testNonRestingOrdersIgnoreSaturatedOwnLevel() {
+    using namespace lockstep;
+    int failures = 0;
+    for (const auto side : {Side::Buy, Side::Sell}) {
+        auto config = makeTestConfig();
+        config.maxOrders = 4;
+        OrderBook book(config);
+        Order resting;
+        resting.instrumentId = 1;
+        resting.clientId = 1;
+        resting.orderId = 1;
+        resting.side = side;
+        resting.price = 150;
+        resting.quantity = std::numeric_limits<Quantity>::max();
+        assert(book.newOrder(resting).success);
+        const auto digest = book.computeDigest();
+        const auto matchId = book.nextMatchId();
+        for (const auto tif : {TimeInForce::IOC, TimeInForce::FOK, TimeInForce::GTC}) {
+            Order incoming = resting;
+            incoming.clientId = 2;
+            incoming.orderId = 2;
+            incoming.tif = tif;
+            incoming.quantity = 1;
+            auto result = book.newOrder(incoming);
+            const auto want = tif == TimeInForce::IOC ? RejectionReason::None
+                : tif == TimeInForce::FOK ? RejectionReason::FOKCannotFill
+                : RejectionReason::InvalidQuantity;
+            if (result.success != (tif == TimeInForce::IOC) || result.reason != want ||
+                result.filledQuantity != 0 || !result.matches.empty() ||
+                book.computeDigest() != digest || book.nextMatchId() != matchId) {
+                ++failures;
+            }
+        }
+    }
+    std::cout << "  [IOC/FOK] saturated own-side mismatches: " << failures << std::endl;
+    assert(failures == 0);
+}
+
+void testFokAtomicPriceTimeOracle() {
+    using namespace lockstep;
+    unsigned cases = 0;
+    for (const auto side : {Side::Buy, Side::Sell}) {
+        const std::array<Price, 4> prices = side == Side::Buy
+            ? std::array<Price, 4>{140, 140, 170, 180}
+            : std::array<Price, 4>{180, 180, 150, 140};
+        const std::array<Quantity, 4> quantities{2, 3, 4, 5};
+        for (unsigned own = 0; own <= 4; ++own) {
+            for (Price limit : {130, 140, 150, 170, 180, 190}) {
+                for (Quantity demand = 1; demand <= 15; ++demand) {
+                    auto config = makeTestConfig();
+                    config.maxOrders = 4;
+                    OrderBook book(config);
+                    for (unsigned i = 0; i < 4; ++i) {
+                        Order passive;
+                        passive.instrumentId = 1;
+                        passive.clientId = i == own ? 9 : i + 1;
+                        passive.orderId = i + 1;
+                        passive.side = side == Side::Buy ? Side::Sell : Side::Buy;
+                        passive.price = prices[i];
+                        passive.quantity = quantities[i];
+                        assert(book.newOrder(passive).success);
+                    }
+                    // Literal price-time list, constructed independently of
+                    // OrderBook's occupancy bitsets and pool links.
+                    std::array<Quantity, 4> fills{};
+                    Quantity remainder = demand;
+                    for (unsigned i = 0; i < 4; ++i) {
+                        const bool crosses = side == Side::Buy ? limit >= prices[i] : limit <= prices[i];
+                        if (!crosses || i == own || remainder == 0) break;
+                        fills[i] = std::min(remainder, quantities[i]);
+                        remainder -= fills[i];
+                    }
+                    Order taker;
+                    taker.instrumentId = 1;
+                    taker.clientId = 9;
+                    taker.orderId = 99;
+                    taker.side = side;
+                    taker.price = limit;
+                    taker.quantity = demand;
+                    taker.tif = TimeInForce::FOK;
+                    const auto digest = book.computeDigest();
+                    const auto nextMatch = book.nextMatchId();
+                    assert(book.canFillFok(taker) == (remainder == 0));
+                    auto res = book.newOrder(taker);
+                    assert(res.success == (remainder == 0));
+                    if (remainder != 0) {
+                        assert(res.reason == RejectionReason::FOKCannotFill);
+                        assert(res.matches.empty() && res.filledQuantity == 0 && taker.executedQuantity == 0);
+                        assert(book.computeDigest() == digest && book.nextMatchId() == nextMatch);
+                        for (unsigned i = 0; i < 4; ++i) {
+                            const auto passive = book.findOrder(i == own ? 9 : i + 1, i + 1);
+                            assert(passive && passive->get().remainingQuantity() == quantities[i]);
+                        }
+                        // A subsequent independent IOC still finds the literal
+                        // first order, showing failed FOK did not change FIFO.
+                        taker.clientId = 99;
+                        taker.orderId = 100;
+                        taker.quantity = 1;
+                        taker.price = side == Side::Buy ? 200 : 100;
+                        taker.tif = TimeInForce::IOC;
+                        const auto next = book.newOrder(taker);
+                        assert(next.success && next.matches.size() == 1);
+                        assert(next.matches[0].passiveOrderId == 1 && next.matches[0].matchId == nextMatch);
+                    } else {
+                        assert(res.filledQuantity == demand && taker.executedQuantity == demand);
+                        unsigned output = 0;
+                        for (unsigned i = 0; i < 4; ++i) {
+                            const auto passive = book.findOrder(i == own ? 9 : i + 1, i + 1);
+                            if (fills[i] > 0) {
+                                assert(output < res.matches.size());
+                                const auto& match = res.matches[output];
+                                assert(match.passiveOrderId == i + 1 && match.price == prices[i]);
+                                assert(match.quantity == fills[i] && match.matchId == nextMatch + output);
+                                ++output;
+                            }
+                            if (fills[i] == quantities[i]) assert(!passive);
+                            else assert(passive && passive->get().remainingQuantity() == quantities[i] - fills[i]);
+                        }
+                        assert(output == res.matches.size() && book.nextMatchId() == nextMatch + output);
+                    }
+                    std::string error;
+                    assert(book.checkInvariants(error));
+                    ++cases;
+                }
+            }
+        }
+    }
+    std::cout << "  [FOK] price-time oracle cases: " << cases << std::endl;
+    assert(cases == 900);
+}
+
 void testSnapshotInstallValidation() {
     using namespace lockstep;
     for (const auto side : {Side::Buy, Side::Sell}) {
@@ -348,6 +482,8 @@ int runOrderBookTests() {
     testRejectedReplacePreservesOriginalPriority();
     testCrossedBook();
     testFullPoolMatching();
+    testFokAtomicPriceTimeOracle();
+    testNonRestingOrdersIgnoreSaturatedOwnLevel();
     testSnapshotInstallValidation();
     return 0;
 }
