@@ -271,8 +271,8 @@ void testDurableBatchSyncAndPreflight() {
         lockstep::WalRecord record;
         TEST_ASSERT(reader.readRecord(record) == lockstep::WalStatus::Ok);
         TEST_ASSERT(record.commandSeq == seq && record.timestamp == seq);
-        const auto command = lockstep::Codec::decodeCancelOrder(record.payload.data(),
-                                                               record.payload.size());
+        const auto* data = record.payload.data();
+        const auto command = lockstep::Codec::decodeCancelOrder(data, record.payload.size());
         TEST_ASSERT(command && command->orderId == seq && command->clientSeq == seq);
     }
     lockstep::WalRecord tail;

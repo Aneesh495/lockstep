@@ -138,10 +138,13 @@ bool WalWriter::appendBatch(const std::vector<WalRecord>& records) {
         if (record.payload.size() > WAL_MAX_PAYLOAD ||
             !validCommandLength(commandPayloadLength(record.recordKind), record.payload.size()))
             return false;
-        if (i != 0 &&
-            (records[i - 1].commandSeq == std::numeric_limits<std::uint64_t>::max() ||
-             record.commandSeq != records[i - 1].commandSeq + 1))
-            return false;
+        if (i != 0) {
+            const auto previous = records[i - 1].commandSeq;
+            if (previous == std::numeric_limits<std::uint64_t>::max())
+                return false;
+            if (record.commandSeq != previous + 1)
+                return false;
+        }
     }
     for (const auto& record : records) {
         if (!append(record.commandSeq, record.timestamp, record.payload.data(),
