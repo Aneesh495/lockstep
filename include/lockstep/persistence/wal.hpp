@@ -54,6 +54,11 @@ class WalWriter {
     bool append(std::uint64_t commandSeq, std::uint64_t timestamp, const std::uint8_t* data,
                 std::size_t length, std::uint8_t recordKind = 1);
 
+    // Append a contiguous batch and sync once. No record may be applied or acknowledged
+    // unless the full batch returns true. Empty batches need no sync.
+    bool appendBatch(const std::vector<WalRecord>& records);
+    std::uint64_t successfulSyncCount() const { return successfulSyncCount_; }
+
     // Helpers to append strongly-typed commands
     bool appendNewOrder(std::uint64_t commandSeq, std::uint64_t timestamp,
                         const NewOrderPayload& payload);
@@ -80,6 +85,7 @@ class WalWriter {
     std::string path_;
     int fd_ = -1;
     std::uint64_t position_ = 0;
+    std::uint64_t successfulSyncCount_ = 0;
 };
 
 class WalReader {

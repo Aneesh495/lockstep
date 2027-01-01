@@ -5,6 +5,7 @@
 #include <cerrno>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include "lockstep/common/endian.hpp"
 #include "lockstep/protocol/codec.hpp"
 
@@ -126,6 +127,30 @@ bool WalWriter::append(std::uint64_t commandSeq, std::uint64_t timestamp, const 
     return true;
 }
 
+bool WalWriter::appendBatch(const std::vector<WalRecord>& records) {
+    if (records.empty())
+        return true;
+    if (fd_ < 0)
+        return false;
+    // Validate the whole group before changing its durable prefix.
+    for (std::size_t i = 0; i < records.size(); ++i) {
+        const auto& record = records[i];
+        if (record.payload.size() > WAL_MAX_PAYLOAD ||
+            !validCommandLength(commandPayloadLength(record.recordKind), record.payload.size()))
+            return false;
+        if (i != 0 &&
+            (records[i - 1].commandSeq == std::numeric_limits<std::uint64_t>::max() ||
+             record.commandSeq != records[i - 1].commandSeq + 1))
+            return false;
+    }
+    for (const auto& record : records) {
+        if (!append(record.commandSeq, record.timestamp, record.payload.data(),
+                    record.payload.size(), record.recordKind))
+            return false;
+    }
+    return sync();
+}
+
 bool WalWriter::appendNewOrder(std::uint64_t commandSeq, std::uint64_t timestamp,
                                const NewOrderPayload& payload) {
     std::array<std::uint8_t, sizeof(NewOrderPayload)> buf{};
@@ -169,7 +194,10 @@ bool WalWriter::appendMassCancel(std::uint64_t commandSeq, std::uint64_t timesta
 bool WalWriter::sync() {
     if (fd_ < 0)
         return false;
-    return ::fsync(fd_) == 0;
+    if (::fsync(fd_) != 0)
+        return false;
+    ++successfulSyncCount_;
+    return true;
 }
 
 void WalWriter::close() {

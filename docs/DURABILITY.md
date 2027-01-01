@@ -18,14 +18,31 @@ Every command is recorded in order:
 
 ### Write ordering (strict durable mode)
 
-1. Parse and validate frame
-2. Append to WAL
-3. Flush and fsync
-4. Apply to engine state
-5. Acknowledge client
+1. Drain at most 64 queued commands, preserving their arrival order.
+2. Validate admission and assign contiguous command sequences to admitted commands.
+3. Append the complete admitted group to the WAL, then fsync once.
+4. Only after that sync succeeds, apply each command in sequence.
+5. Publish market data and acknowledge clients in the original command order.
 
 Acknowledged commands are recoverable from durable media (subject to the
-hardware limitations listed below).
+hardware limitations listed below). An empty admitted group does not sync.
+A partial append or failed sync terminates the exchange before applying or
+acknowledging any commands from that group. An unacknowledged complete
+prefix may nevertheless be durable and can be replayed; acknowledgment is
+not a promise that the remainder of a failed group never reached disk.
+
+The matching thread remains the sole sequence owner. Grouping only changes
+the write barrier; it does not reorder commands or replace the order book.
+The writer prevalidates all record shapes and intra-group sequence
+continuity, so malformed batch shape cannot create a partial valid prefix.
+The explicit successful-sync count excludes directory fsync and final
+writer close. Native tests write 64 sequential records with exactly one
+successful group sync, reject invalid shape/gaps before writing, and retain
+an incomplete final tail under an injected interruption. Installed TCP
+acceptance also sends an independently encoded 64-command burst, checks
+every ordered reply plus the exact replayed WAL/digest, and requires fewer
+successful group syncs than commands. The serial and pipelined timings
+are distinct local workloads, not an apples-to-apples speedup.
 
 ### Recovery
 
