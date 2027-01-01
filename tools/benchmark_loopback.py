@@ -49,7 +49,52 @@ def verify_wal(raw, pairs):
     require(offset == len(raw), "Unexpected trailing WAL data")
 
 
-def trial(bin_dir, pairs):
+def encode_frame(kind, sequence, payload):
+    frame = bytearray(struct.pack(">IBBHIIQQII", 0x4C4B5354, 1, kind, 0,
+                                  len(payload), 1, sequence, 0, 0, 0) + payload)
+    struct.pack_into(">I", frame, 32, crc32c(frame))
+    return frame
+
+
+def receive_exact(connection, size):
+    data = bytearray()
+    while len(data) < size:
+        chunk = connection.recv(size - len(data))
+        require(chunk, "Exchange closed before complete response")
+        data.extend(chunk)
+    return data
+
+
+def pipeline_round_trip(port, pairs):
+    # Independently encode the public wire layout. One bounded burst of
+    # alternating new/cancel commands must retain the serial WAL order.
+    frames = bytearray()
+    for seq in range(1, 2 * pairs + 1):
+        order = (seq + 1) // 2
+        if seq % 2:
+            payload = struct.pack(">IQIBB2xqIQQ8x", 1, order, 1, 0, 0,
+                                  150, 100, seq, 0)
+            kind = 1
+        else:
+            payload = struct.pack(">IQQQ4x", 1, order, seq, 0)
+            kind = 2
+        frames.extend(encode_frame(kind, seq, payload))
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as connection:
+        connection.sendall(frames)
+        for expected in range(1, 2 * pairs + 1):
+            header = receive_exact(connection, 40)
+            magic, version, kind, _, length, _, seq, _, _, reserved = struct.unpack(
+                ">IBBHIIQQII", header)
+            require((magic, version, kind, length, seq, reserved) ==
+                    (0x4C4B5354, 1, 101, 56, expected, 0),
+                    f"Unexpected pipelined response {expected}")
+            payload = receive_exact(connection, length)
+            require(struct.unpack_from(">I", payload)[0] == 1 and
+                    struct.unpack_from(">Q", payload, 32)[0] == expected,
+                    f"Wrong receipt identity at {expected}")
+
+
+def trial(bin_dir, pairs, pipeline=False):
     with tempfile.TemporaryDirectory(prefix="lockstep-loopback-") as root:
         root = Path(root)
         # Keep the two local UDP destinations reserved for this trial.
@@ -75,15 +120,18 @@ def trial(bin_dir, pairs):
                         raise RuntimeError("Exchange startup failed: " + log.read_text())
                     commands = "new\ncancel\n" * pairs + "quit\n"
                     start = time.perf_counter_ns()
-                    result = subprocess.run(
-                        [str(bin_dir / "lockstep_client"), match.group(1)],
-                        input=commands, text=True, capture_output=True, timeout=60, check=True)
+                    if pipeline:
+                        pipeline_round_trip(int(match.group(1)), pairs)
+                    else:
+                        result = subprocess.run(
+                            [str(bin_dir / "lockstep_client"), match.group(1)],
+                            input=commands, text=True, capture_output=True, timeout=60, check=True)
+                        accepted = [int(n) for n in re.findall(r"^Accepted command (\d+)$",
+                                                              result.stdout, re.MULTILINE)]
+                        require(accepted == list(range(1, 2 * pairs + 1)),
+                                "Unexpected client acknowledgments: " + result.stdout + result.stderr)
+                        require("Rejected command" not in result.stdout, "Unexpected rejection")
                     elapsed = time.perf_counter_ns() - start
-                    accepted = [int(n) for n in re.findall(r"^Accepted command (\d+)$",
-                                                          result.stdout, re.MULTILINE)]
-                    require(accepted == list(range(1, 2 * pairs + 1)),
-                            "Unexpected client acknowledgments: " + result.stdout + result.stderr)
-                    require("Rejected command" not in result.stdout, "Unexpected rejection")
                 finally:
                     if process.poll() is None:
                         process.terminate()
@@ -93,6 +141,13 @@ def trial(bin_dir, pairs):
                         process.kill()
                         process.wait()
                 require(process.returncode == 0, "Exchange shutdown failed: " + log.read_text())
+                stats = re.search(r"Durable commands: (\d+); successful group syncs: (\d+)",
+                                  log.read_text())
+                require(stats is not None, "Exchange did not report actual group syncs")
+                count, syncs = map(int, stats.groups())
+                require(count == 2 * pairs and 0 < syncs <= count, "Invalid durable group accounting")
+                if pipeline and pairs >= 32:
+                    require(syncs < count, "Bounded burst did not coalesce any durable group")
         file = root / "state" / "commands.wal"
         raw = file.read_bytes()
         verify_wal(raw, pairs)
@@ -115,7 +170,7 @@ def trial(bin_dir, pairs):
         negative = subprocess.run([str(bin_dir / "lockstep_replay"), str(damaged)],
                                   capture_output=True, timeout=30)
         require(negative.returncode != 0, "Replay accepted a corrupted record")
-        return {"commands": 2 * pairs, "duration_ns": elapsed,
+        return {"commands": 2 * pairs, "successful_group_syncs": syncs, "duration_ns": elapsed,
                 "commands_per_second": (2 * pairs) * 1e9 / elapsed,
                 "wal_bytes": len(raw), "wal_sha256": hashlib.sha256(raw).hexdigest(),
                 "engine_digest": fields["Engine digest"], "risk_digest": fields["Risk digest"],
@@ -128,14 +183,19 @@ def main():
     parser.add_argument("--pairs", type=int, default=32)
     parser.add_argument("--repetitions", type=int, default=3)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--pipeline", action="store_true",
+                        help="send one bounded burst over the public TCP wire protocol")
     args = parser.parse_args()
     if not (1 <= args.pairs <= 512 and 1 <= args.repetitions <= 10):
         parser.error("pairs must be 1..512 and repetitions 1..10")
-    runs = [trial(args.bin_dir.resolve(), args.pairs) for _ in range(args.repetitions)]
+    runs = [trial(args.bin_dir.resolve(), args.pairs, args.pipeline) for _ in range(args.repetitions)]
     require(len({(r["wal_sha256"], r["engine_digest"], r["risk_digest"]) for r in runs}) == 1,
             "Fresh-process replays disagree")
-    report = {"scope": "installed local TCP client + exchange + synchronous WAL, fresh process",
-              "includes_client_startup": True, "sync_policy": "every accepted persisted command",
+    report = {"scope": ("local pipelined TCP wire fixture + installed exchange + synchronous WAL"
+                        if args.pipeline else
+                        "installed serial TCP client + exchange + synchronous WAL, fresh process"),
+              "includes_client_startup": not args.pipeline,
+              "sync_policy": "bounded groups synced before apply and acknowledgment",
               "runs": runs, "median_commands_per_second":
               statistics.median(r["commands_per_second"] for r in runs)}
     encoded = json.dumps(report, indent=2) + "\n"

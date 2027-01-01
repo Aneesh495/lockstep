@@ -1,7 +1,9 @@
 #include <unistd.h>
+#include <array>
 #include <csignal>
 #include <filesystem>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <thread>
 #include "lockstep/network/tcp_gateway.hpp"
@@ -107,9 +109,49 @@ int main(int argc, char** argv) {
                 !publisher.eventQueue().tryPush(e))
                 throw std::runtime_error("Market data encoding/queue capacity failure");
         };
+        constexpr std::size_t maxGroup = 64;
+        std::vector<CommandMessage> batch;
+        std::vector<WalRecord> records;
+        std::array<bool, maxGroup> admitted{};
+        batch.reserve(maxGroup);
+        records.reserve(maxGroup);
+        std::uint64_t durableCommands = 0;
         while (running) {
-            CommandMessage cmd;
-            while (gateway.commandQueue().tryPop(cmd)) {
+            batch.clear();
+            records.clear();
+            CommandMessage queued;
+            while (batch.size() < maxGroup && gateway.commandQueue().tryPop(queued))
+                batch.push_back(std::move(queued));
+            if (batch.empty()) {
+                std::this_thread::sleep_for(std::chrono::microseconds(100));
+                continue;
+            }
+
+            // The single matching thread owns the command sequence. The
+            // batch does not change matching state, market data, or replies
+            // until every admitted command is appended and synced together.
+            auto sequence = engine.currentCommandSeq();
+            for (std::size_t i = 0; i < batch.size(); ++i) {
+                const auto& cmd = batch[i];
+                admitted[i] = authenticated(cmd);
+                if (!admitted[i])
+                    continue;
+                if (sequence == std::numeric_limits<std::uint64_t>::max())
+                    throw std::runtime_error("Command sequence exhausted");
+                WalRecord record;
+                record.commandSeq = sequence++;
+                record.timestamp = record.commandSeq;
+                record.recordKind = static_cast<std::uint8_t>(cmd.type);
+                record.payload = cmd.payload;
+                records.push_back(std::move(record));
+            }
+            if (!writer.appendBatch(records))
+                throw std::runtime_error("Durable command batch write failed");
+            durableCommands += records.size();
+
+            std::size_t recordIndex = 0;
+            for (std::size_t i = 0; i < batch.size(); ++i) {
+                const auto& cmd = batch[i];
                 ResponseMessage response;
                 response.clientId = cmd.clientId;
                 if (cmd.type == MessageType::Heartbeat) {
@@ -119,23 +161,15 @@ int main(int argc, char** argv) {
                     continue;
                 }
                 MatchingEngine::Result result;
-                if (!authenticated(cmd)) {
+                if (!admitted[i]) {
                     result.reason = RejectionReason::InvalidMessage;
                 } else {
-                    WalRecord record;
-                    record.commandSeq = engine.currentCommandSeq();
-                    record.timestamp = record.commandSeq;
-                    record.recordKind = static_cast<uint8_t>(cmd.type);
-                    record.payload = cmd.payload;
+                    const auto& record = records[recordIndex++];
                     std::vector<std::pair<Quantity, Quantity>> before;
                     before.reserve(901);
                     auto* book = engine.getBook(1);
                     for (Price p = 100; p <= 1000; ++p)
                         before.emplace_back(book->bidQuantity(p), book->askQuantity(p));
-                    if (!writer.append(record.commandSeq, record.timestamp, record.payload.data(),
-                                       record.payload.size(), record.recordKind) ||
-                        !writer.sync())
-                        throw std::runtime_error("Durable command write failed");
                     std::string error;
                     if (!RecoveryManager::applyRecord(engine, risk, record, error, &result))
                         throw std::runtime_error(error);
@@ -186,10 +220,11 @@ int main(int argc, char** argv) {
                 if (!gateway.responseQueue().tryPush(response))
                     throw std::runtime_error("Response queue capacity failure");
             }
-            std::this_thread::sleep_for(std::chrono::microseconds(100));
         }
         gateway.stop();
         publisher.stop();
+        std::cout << "Durable commands: " << durableCommands
+                  << "; successful group syncs: " << writer.successfulSyncCount() << "\n";
         return 0;
     } catch (const std::exception& e) {
         std::cerr << e.what() << "\n";

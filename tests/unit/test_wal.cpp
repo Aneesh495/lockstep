@@ -2,6 +2,7 @@
 #include <cstdlib>
 #include <stdexcept>
 #include "lockstep/persistence/wal.hpp"
+#include "lockstep/protocol/codec.hpp"
 
 #define TEST_ASSERT(cond)                                                                       \
     do {                                                                                        \
@@ -226,6 +227,61 @@ void testWriterRejectsUnreadableRecordShapes() {
     std::filesystem::remove(path);
 }
 
+void testDurableBatchSyncAndPreflight() {
+    const std::string path = "/tmp/lockstep_durable_batch.wal";
+    std::filesystem::remove(path);
+    std::vector<lockstep::WalRecord> records;
+    for (std::uint64_t seq = 1; seq <= 64; ++seq) {
+        lockstep::CancelOrderPayload command{};
+        command.clientId = 1;
+        command.orderId = seq;
+        command.clientSeq = seq;
+        lockstep::WalRecord record;
+        record.commandSeq = seq;
+        record.timestamp = seq;
+        record.recordKind = static_cast<std::uint8_t>(lockstep::MessageType::CancelOrder);
+        record.payload.resize(sizeof(command));
+        TEST_ASSERT(lockstep::Codec::encodeCancelOrder(command, record.payload.data(),
+                                                       record.payload.size()) == sizeof(command));
+        records.push_back(std::move(record));
+    }
+    {
+        lockstep::WalWriter writer(path);
+        TEST_ASSERT(writer.isOpen());
+        TEST_ASSERT(writer.appendBatch({}));
+        TEST_ASSERT(writer.successfulSyncCount() == 0);
+        auto invalid = records;
+        invalid.back().payload.pop_back();
+        TEST_ASSERT(!writer.appendBatch(invalid));
+        TEST_ASSERT(writer.position() == 0 && writer.successfulSyncCount() == 0);
+        invalid = records;
+        ++invalid.back().commandSeq;
+        TEST_ASSERT(!writer.appendBatch(invalid));
+        TEST_ASSERT(writer.position() == 0);
+        TEST_ASSERT(writer.appendBatch(records));
+        TEST_ASSERT(writer.successfulSyncCount() == 1);
+        writer.setInterruptionHook([] {});
+        records.front().commandSeq = 65;
+        records.resize(1);
+        TEST_ASSERT(!writer.appendBatch(records));
+        TEST_ASSERT(!writer.isOpen() && writer.successfulSyncCount() == 1);
+    }
+    lockstep::WalReader reader(path);
+    for (std::uint64_t seq = 1; seq <= 64; ++seq) {
+        lockstep::WalRecord record;
+        TEST_ASSERT(reader.readRecord(record) == lockstep::WalStatus::Ok);
+        TEST_ASSERT(record.commandSeq == seq && record.timestamp == seq);
+        const auto* data = record.payload.data();
+        const auto command = lockstep::Codec::decodeCancelOrder(data, record.payload.size());
+        TEST_ASSERT(command && command->orderId == seq && command->clientSeq == seq);
+    }
+    lockstep::WalRecord tail;
+    TEST_ASSERT(reader.readRecord(tail) == lockstep::WalStatus::IncompleteTail);
+    reader.close();
+    std::filesystem::remove(path);
+    std::cout << "  [PASS] Durable batch: 64 ordered records, one successful sync, failed tail\n";
+}
+
 }  // namespace
 
 int runWalTests() {
@@ -235,5 +291,6 @@ int runWalTests() {
     testReturningInterruptionClosesWriter();
     testThrowingInterruptionClosesWriter();
     testWriterRejectsUnreadableRecordShapes();
+    testDurableBatchSyncAndPreflight();
     return 0;
 }
