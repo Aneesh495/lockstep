@@ -382,7 +382,6 @@ bool SnapshotReader::read(MatchingEngine& destination, RiskEngine& destinationRi
 
     // 4. Parse and Install Orders
     std::unordered_map<ClientId, ClientState> expectedExposure;
-    std::unordered_map<ClientId, std::pair<Quantity, Quantity>> clientExpectedQty;
     for (std::uint32_t i = 0; i < header_.orderCount; ++i) {
         Order order;
         std::uint8_t sideByte, tifByte, statusByte;
@@ -427,11 +426,17 @@ bool SnapshotReader::read(MatchingEngine& destination, RiskEngine& destinationRi
             exposure.openSellNotional +=
                 static_cast<Notional>(order.price) * order.remainingQuantity();
         }
-        if (order.side == Side::Buy) {
-            clientExpectedQty[order.clientId].first += order.remainingQuantity();
-        } else {
-            clientExpectedQty[order.clientId].second += order.remainingQuantity();
+        auto& byInstrument = exposure.openByInstrument[order.instrumentId];
+        auto& instrumentQty = order.side == Side::Buy ? byInstrument.first : byInstrument.second;
+        auto& totalQty = order.side == Side::Buy ? exposure.openBuyQuantity : exposure.openSellQuantity;
+        const auto nextTotal = checkedAdd(totalQty, order.remainingQuantity());
+        const auto nextInstrument = checkedAdd(instrumentQty, order.remainingQuantity());
+        if (!nextTotal || !nextInstrument) {
+            error_ = "Snapshot resting quantity exceeds representable exposure";
+            return false;
         }
+        totalQty = *nextTotal;
+        instrumentQty = *nextInstrument;
     }
 
     std::set<ClientId> seenClients;
@@ -493,26 +498,28 @@ bool SnapshotReader::read(MatchingEngine& destination, RiskEngine& destinationRi
         }
 
         // Cross-validate resting order quantities match risk state open quantities
-        auto it = clientExpectedQty.find(client.clientId);
-        Quantity expectedBuy = (it != clientExpectedQty.end()) ? it->second.first : 0;
-        Quantity expectedSell = (it != clientExpectedQty.end()) ? it->second.second : 0;
+        const auto& expected = expectedExposure[client.clientId];
+        Quantity expectedBuy = expected.openBuyQuantity;
+        Quantity expectedSell = expected.openSellQuantity;
         if (client.openBuyQuantity != expectedBuy || client.openSellQuantity != expectedSell) {
             error_ = "Snapshot internally inconsistent: client open orders mismatch";
             return false;
         }
 
-        const auto& expected = expectedExposure[client.clientId];
         if (client.openOrderCount != expected.openOrderCount ||
             client.openBuyNotional != expected.openBuyNotional ||
             client.openSellNotional != expected.openSellNotional) {
             error_ = "Snapshot exposure count/notional mismatch";
             return false;
         }
+        // This index is derived from validated resting orders, not serialized.
+        // Preserve the existing snapshot and digest format for compatibility.
+        client.openByInstrument = expected.openByInstrument;
         risk.installClientState(client);
     }
 
-    for (const auto& [id, qty] : clientExpectedQty) {
-        (void)qty;
+    for (const auto& [id, exposure] : expectedExposure) {
+        (void)exposure;
         if (!risk.getClientState(id)) {
             error_ = "Missing risk client";
             return false;

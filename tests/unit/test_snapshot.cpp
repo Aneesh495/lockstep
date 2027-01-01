@@ -61,34 +61,49 @@ void testSnapshotNonExistentFile() {
     std::cout << "  [PASS] Snapshot non-existent file handling\n";
 }
 
-
 void testSnapshotReconstructsPerInstrumentExposure() {
     using namespace lockstep;
-    const std::string path="/tmp/lockstep_unit_instrument_risk.snap";
+    const std::string path = "/tmp/lockstep_unit_instrument_risk.snap";
     std::filesystem::remove(path);
     MatchingEngine::Config config;
-    InstrumentConfig a; a.id=1; a.minPrice=100; a.maxPrice=200;
-    a.maxOrdersPerLevel=10; a.maxPriceLevels=101;
-    InstrumentConfig b=a; b.id=2;
-    config.instruments={a,b};
+    InstrumentConfig a;
+    a.id = 1;
+    a.minPrice = 100;
+    a.maxPrice = 200;
+    a.maxOrdersPerLevel = 10;
+    a.maxPriceLevels = 101;
+    InstrumentConfig b = a;
+    b.id = 2;
+    config.instruments = {a, b};
     MatchingEngine engine(config);
     RiskEngine risk;
-    RiskLimits limits; limits.clientId=1; limits.maxPosition=100; limits.maxOpenQuantity=150;
-    risk.setClientLimits(1,limits);
-    Order order; order.clientId=1;order.orderId=1; order.instrumentId=1;
-    order.side=Side::Buy;order.price=150;order.quantity=90;
+    RiskLimits limits;
+    limits.clientId = 1;
+    limits.maxPosition = 100;
+    limits.maxOpenQuantity = 150;
+    risk.setClientLimits(1, limits);
+    Order order;
+    order.clientId = 1;
+    order.orderId = 1;
+    order.instrumentId = 1;
+    order.side = Side::Buy;
+    order.price = 150;
+    order.quantity = 90;
     TEST_ASSERT(engine.newOrder(order).success);
-    risk.reserveOrder(1,1,Side::Buy,150,90);
-    SnapshotWriter writer(path); TEST_ASSERT(writer.write(engine,risk));
-    MatchingEngine restored(config); RiskEngine restoredRisk;
-    SnapshotReader reader(path); TEST_ASSERT(reader.read(restored,restoredRisk));
-    auto unrelated=restoredRisk.checkNewOrder(1,2,Side::Buy,150,50,b);
-    auto same=restoredRisk.checkNewOrder(1,1,Side::Buy,150,11,a);
-    auto aggregate=restoredRisk.checkNewOrder(1,2,Side::Buy,150,61,b);
-    std::cout << "Restored per-instrument position checks: " << unrelated.first
-              << " " << same.first << " " << aggregate.first << std::endl;
+    risk.reserveOrder(1, 1, Side::Buy, 150, 90);
+    SnapshotWriter writer(path);
+    TEST_ASSERT(writer.write(engine, risk));
+    MatchingEngine restored(config);
+    RiskEngine restoredRisk;
+    SnapshotReader reader(path);
+    TEST_ASSERT(reader.read(restored, restoredRisk));
+    auto unrelated = restoredRisk.checkNewOrder(1, 2, Side::Buy, 150, 50, b);
+    auto same = restoredRisk.checkNewOrder(1, 1, Side::Buy, 150, 11, a);
+    auto aggregate = restoredRisk.checkNewOrder(1, 2, Side::Buy, 150, 61, b);
+    std::cout << "Restored per-instrument position checks: " << unrelated.first << " " << same.first
+              << " " << aggregate.first << std::endl;
     TEST_ASSERT(unrelated.first && !same.first && !aggregate.first);
-    TEST_ASSERT(restoredRisk.computeDigest()==risk.computeDigest());
+    TEST_ASSERT(restoredRisk.computeDigest() == risk.computeDigest());
     std::filesystem::remove(path);
 }
 
