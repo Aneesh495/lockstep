@@ -75,12 +75,13 @@ Policy: Cancel aggressor, preserve passive order.
 
 For Fill-or-Kill orders:
 
-1. Calculate total available quantity at limit price or better
-2. Check risk for full quantity
-3. If fillable and passes risk, execute
-4. If not fillable or fails risk, reject without mutation
+1. Validate incoming fields and risk before entering the matching path.
+2. Walk opposing occupied price levels in price-time order, recording each passive slot and positive quantity in a bounded plan. Stop at the limit, a self-trade obstacle, or exhausted liquidity.
+3. Reject without mutation if the plan cannot cover the full quantity. If it can, apply the same plan under the single matching-thread ownership of the book. Do not re-traverse mutable FIFO state to choose a different set of fills.
 
-FOK never partially fills. It either fills completely or rejects.
+For a valid book, each visited passive order appears at most once because the plan follows FIFO links at each distinct price. Each planned fill is at most the remaining passive and aggressive quantities, and the plan completes exactly when their sum equals the requested quantity. A fully consumed passive is removed before the next planned FIFO element is applied. Consequently a valid complete plan cannot leave an aggressive remainder. Rejections do not allocate a resting slot, consume a match ID or modify existing orders.
+
+The plan and match-result buffers reserve capacity once for the maximum number of live orders. A rejected FOK visits at most that many orders plus occupied price-level scanning; a successful FOK applies at most one fill per planned order. This is a structural bound, not a measured latency claim. The native test compares 900 independent literal price-time cases across both sides, self-trade positions, price limits, and demands, and checks rejected-state digests, match IDs and the next FIFO fill. The same-side aggregate overflow check applies to GTC resting orders, not IOC or FOK (neither can rest).
 
 ## Replace Semantics
 
@@ -105,7 +106,7 @@ When a new order would cross the spread:
 ### Empty Book
 
 When the book is empty:
-- Any new order rests immediately
+- A new GTC order rests immediately; IOC cancels and FOK rejects
 - No matching occurs
 
 ### IOC with No Liquidity

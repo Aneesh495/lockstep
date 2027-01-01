@@ -37,6 +37,7 @@ OrderBook::OrderBook(const Config& config)
       bidLevels_(numPriceLevels_),
       askLevels_(numPriceLevels_) {
     matchBuffer_.reserve(config.maxOrders);
+    fokPlan_.reserve(config.maxOrders);
     // Initialize price levels
     for (PriceOffset i = 0; i < numPriceLevels_; ++i) {
         bidLevels_[i].price = offsetToPrice(i);
@@ -82,7 +83,7 @@ OrderBook::Result OrderBook::newOrder(Order& order) {
         return result;
     }
 
-    if (isValidPrice(order.price)) {
+    if (order.tif == TimeInForce::GTC) {
         auto offset = priceToOffset(order.price);
         const auto& level = order.side == Side::Buy ? bidLevels_[offset] : askLevels_[offset];
         if (wouldOverflowAdd(level.totalQuantity, order.quantity)) {
@@ -100,11 +101,10 @@ OrderBook::Result OrderBook::newOrder(Order& order) {
     // Incoming orders only need a slot if a GTC remainder must rest.
     // Matching may fully execute the order or free a passive order slot.
 
-    // Preflight FOK orders: must be able to fill completely without self-trading
-    if (order.tif == TimeInForce::FOK && !canFillFok(order)) {
-        result.success = false;
-        result.reason = RejectionReason::FOKCannotFill;
-        return result;
+    // FOK never enters the incremental matching/resting path. Validate
+    // one complete price-time plan, then execute exactly that plan.
+    if (order.tif == TimeInForce::FOK) {
+        return executeFokPlan(order);
     }
 
     // Check if marketable (crosses the spread)
@@ -113,13 +113,6 @@ OrderBook::Result OrderBook::newOrder(Order& order) {
         if (order.price >= bestAskPrice) {
             // Marketable buy
             result = matchOrder(order);
-            if (order.tif == TimeInForce::FOK && result.filledQuantity < order.quantity) {
-                result.success = false;
-                result.reason = RejectionReason::FOKCannotFill;
-                result.matches = {};
-                result.filledQuantity = 0;
-                return result;
-            }
             if (order.remainingQuantity() == 0 || order.tif == TimeInForce::IOC) {
                 // Fully filled or IOC
                 result.success = true;
@@ -143,13 +136,6 @@ OrderBook::Result OrderBook::newOrder(Order& order) {
         if (order.price <= bestBidPrice) {
             // Marketable sell
             result = matchOrder(order);
-            if (order.tif == TimeInForce::FOK && result.filledQuantity < order.quantity) {
-                result.success = false;
-                result.reason = RejectionReason::FOKCannotFill;
-                result.matches = {};
-                result.filledQuantity = 0;
-                return result;
-            }
             if (order.remainingQuantity() == 0 || order.tif == TimeInForce::IOC) {
                 result.success = true;
                 return result;
@@ -169,12 +155,7 @@ OrderBook::Result OrderBook::newOrder(Order& order) {
         }
     }
 
-    // FOK and IOC orders must not rest in the book
-    if (order.tif == TimeInForce::FOK) {
-        result.success = false;
-        result.reason = RejectionReason::FOKCannotFill;
-        return result;
-    }
+    // IOC orders must not rest in the book.
     if (order.tif == TimeInForce::IOC) {
         result.success = true;
         return result;
@@ -568,37 +549,7 @@ OrderBook::Result OrderBook::matchOrder(Order& aggressor) {
             // Calculate fill quantity
             Quantity fillQty = std::min(aggressor.remainingQuantity(), passive.remainingQuantity());
 
-            // Create match
-            Match match;
-            match.matchId = nextMatchId_++;
-            match.passiveOrderId = passive.orderId;
-            match.aggressiveOrderId = aggressor.orderId;
-            match.passiveClientId = passive.clientId;
-            match.aggressiveClientId = aggressor.clientId;
-            match.price = bestPrice;
-            match.quantity = fillQty;
-            match.aggressiveLiquidity = Liquidity::Aggressive;
-
-            matchBuffer_.push_back(match);
-            result.matches = matchBuffer_;
-            result.filledQuantity += fillQty;
-
-            // Update orders
-            aggressor.executedQuantity += fillQty;
-            passive.executedQuantity += fillQty;
-
-            // Update level
-            level.totalQuantity -= fillQty;
-
-            // Remove passive if fully filled
-            if (passive.remainingQuantity() == 0) {
-                OrderKey passiveKey{passive.clientId, passive.orderId};
-                orderIndex_.erase(passiveKey);
-
-                dequeueOrder(level);
-                passive.status = OrderStatus::Filled;
-                orderPool_.deallocate(passiveSlot);
-            }
+            applyFill(aggressor, level, passiveSlot, fillQty, result);
         }
 
         // Exit outer loop on self-trade
@@ -606,21 +557,78 @@ OrderBook::Result OrderBook::matchOrder(Order& aggressor) {
             break;
         }
 
-        // Update occupancy if level is empty
         if (level.empty()) {
-            std::uint32_t wordIdx = bestOffset / 64;
-            std::uint32_t bitIdx = bestOffset % 64;
-
-            if (aggressor.side == Side::Buy) {
-                askOccupancy_[wordIdx] &= ~(1ULL << bitIdx);
-                bestAskOffset_ = findBestAsk();
-            } else {
-                bidOccupancy_[wordIdx] &= ~(1ULL << bitIdx);
-                bestBidOffset_ = findBestBid();
-            }
+            clearEmptyOpposingLevel(aggressor.side, bestOffset);
         }
     }
 
+    result.success = true;
+    return result;
+}
+
+void OrderBook::applyFill(Order& aggressor, PriceLevel& level, SlotIndex slot, Quantity fillQty,
+                          Result& result) {
+    Order& passive = orderPool_[slot];
+    assert(level.head == slot && fillQty > 0);
+    assert(fillQty <= passive.remainingQuantity() && fillQty <= aggressor.remainingQuantity());
+
+    Match match;
+    match.matchId = nextMatchId_++;
+    match.passiveOrderId = passive.orderId;
+    match.aggressiveOrderId = aggressor.orderId;
+    match.passiveClientId = passive.clientId;
+    match.aggressiveClientId = aggressor.clientId;
+    match.price = level.price;
+    match.quantity = fillQty;
+    match.aggressiveLiquidity = Liquidity::Aggressive;
+    matchBuffer_.push_back(match);
+    result.matches = matchBuffer_;
+    result.filledQuantity += fillQty;
+
+    aggressor.executedQuantity += fillQty;
+    passive.executedQuantity += fillQty;
+    level.totalQuantity -= fillQty;
+    if (passive.remainingQuantity() == 0) {
+        orderIndex_.erase(OrderKey{passive.clientId, passive.orderId});
+        dequeueOrder(level);
+        passive.status = OrderStatus::Filled;
+        orderPool_.deallocate(slot);
+    }
+}
+
+void OrderBook::clearEmptyOpposingLevel(Side side, PriceOffset offset) {
+    const auto word = offset / 64;
+    const auto bit = offset % 64;
+    if (side == Side::Buy) {
+        askOccupancy_[word] &= ~(1ULL << bit);
+        bestAskOffset_ = findBestAsk();
+    } else {
+        bidOccupancy_[word] &= ~(1ULL << bit);
+        bestBidOffset_ = findBestBid();
+    }
+}
+
+OrderBook::Result OrderBook::executeFokPlan(Order& aggressor) {
+    Result result;
+    fokPlan_.clear();
+    matchBuffer_.clear();
+    if (!buildFokPlan(aggressor, &fokPlan_)) {
+        fokPlan_.clear();
+        result.reason = RejectionReason::FOKCannotFill;
+        return result;
+    }
+    // The engine owns the book on one matching thread. No mutation,
+    // allocation, or intervening order occurs between planning and applying
+    // these bounded positive fills, in their original price-time order.
+    for (const auto& fill : fokPlan_) {
+        auto& levels = aggressor.side == Side::Buy ? askLevels_ : bidLevels_;
+        auto& level = levels[fill.offset];
+        applyFill(aggressor, level, fill.slot, fill.quantity, result);
+        if (level.empty()) {
+            clearEmptyOpposingLevel(aggressor.side, fill.offset);
+        }
+    }
+    assert(aggressor.remainingQuantity() == 0);
     result.success = true;
     return result;
 }
@@ -667,7 +675,41 @@ bool OrderBook::checkInvariants(std::string& error) const {
 }
 
 bool OrderBook::canFillFok(const Order& aggressor) const {
+    return buildFokPlan(aggressor, nullptr);
+}
+
+bool OrderBook::buildFokPlan(const Order& aggressor, std::vector<PlannedFill>* plan) const {
+    if (aggressor.quantity == 0 || aggressor.executedQuantity != 0 ||
+        (aggressor.side != Side::Buy && aggressor.side != Side::Sell)) {
+        return false;
+    }
     Quantity remaining = aggressor.quantity;
+    std::uint32_t visited = 0;
+    // 0: continue to next price, 1: complete, -1: hard stop.
+    auto visit = [&](PriceOffset offset, const PriceLevel& level) {
+        SlotIndex curr = level.head;
+        SlotIndex prev = INVALID_SLOT;
+        while (curr != INVALID_SLOT) {
+            if (++visited > config_.maxOrders || !orderPool_.isAllocated(curr))
+                return -1;
+            const Order& passive = orderPool_[curr];
+            if (passive.prev != prev || passive.priceLevelOffset != offset ||
+                passive.side == aggressor.side || passive.remainingQuantity() == 0 ||
+                wouldSelfTrade(aggressor, passive)) {
+                return -1;
+            }
+            const auto fill = std::min(remaining, passive.remainingQuantity());
+            if (plan)
+                plan->push_back(PlannedFill{curr, offset, fill});
+            remaining -= fill;
+            if (remaining == 0)
+                return 1;
+            prev = curr;
+            curr = passive.next;
+        }
+        return 0;
+    };
+
     if (aggressor.side == Side::Buy) {
         for (std::size_t wordIdx = 0; wordIdx < askOccupancy_.size(); ++wordIdx) {
             std::uint64_t word = askOccupancy_[wordIdx];
@@ -675,21 +717,11 @@ bool OrderBook::canFillFok(const Order& aggressor) const {
                 int bitIdx = __builtin_ctzll(word);
                 PriceOffset offset =
                     static_cast<PriceOffset>(wordIdx * 64 + static_cast<std::uint32_t>(bitIdx));
-                Price bestPrice = offsetToPrice(offset);
-                if (aggressor.price < bestPrice)
+                if (aggressor.price < offsetToPrice(offset))
                     return false;
-                const PriceLevel& level = askLevels_[offset];
-                SlotIndex curr = level.head;
-                while (curr != INVALID_SLOT) {
-                    const Order& passive = orderPool_[curr];
-                    if (wouldSelfTrade(aggressor, passive))
-                        return false;
-                    Quantity fillQty = std::min(remaining, passive.remainingQuantity());
-                    remaining -= fillQty;
-                    if (remaining == 0)
-                        return true;
-                    curr = passive.next;
-                }
+                int outcome = visit(offset, askLevels_[offset]);
+                if (outcome != 0)
+                    return outcome > 0;
                 word &= ~(1ULL << bitIdx);
             }
         }
@@ -700,21 +732,11 @@ bool OrderBook::canFillFok(const Order& aggressor) const {
                 int bitIdx = 63 - __builtin_clzll(word);
                 PriceOffset offset = static_cast<PriceOffset>(
                     static_cast<std::uint32_t>(wordIdx) * 64 + static_cast<std::uint32_t>(bitIdx));
-                Price bestPrice = offsetToPrice(offset);
-                if (aggressor.price > bestPrice)
+                if (aggressor.price > offsetToPrice(offset))
                     return false;
-                const PriceLevel& level = bidLevels_[offset];
-                SlotIndex curr = level.head;
-                while (curr != INVALID_SLOT) {
-                    const Order& passive = orderPool_[curr];
-                    if (wouldSelfTrade(aggressor, passive))
-                        return false;
-                    Quantity fillQty = std::min(remaining, passive.remainingQuantity());
-                    remaining -= fillQty;
-                    if (remaining == 0)
-                        return true;
-                    curr = passive.next;
-                }
+                int outcome = visit(offset, bidLevels_[offset]);
+                if (outcome != 0)
+                    return outcome > 0;
                 word &= ~(1ULL << bitIdx);
             }
         }
