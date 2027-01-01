@@ -339,6 +339,22 @@ OrderBook::Result OrderBook::replaceOrder(ClientId clientId, OrderId oldOrderId,
         result.reason = RejectionReason::InvalidQuantity;
         return result;
     }
+    // A zero-fill self-trade rejection must not retire the original.
+    // Canceling an order on the aggressing side cannot change the opposing
+    // head, so this check is valid before any book mutation.
+    const auto opposingOffset = oldOrder.side == Side::Buy ? bestAskOffset_ : bestBidOffset_;
+    if (opposingOffset != INVALID_PRICE_OFFSET) {
+        const Price opposingPrice = offsetToPrice(opposingOffset);
+        const bool crosses =
+            oldOrder.side == Side::Buy ? newPrice >= opposingPrice : newPrice <= opposingPrice;
+        const auto& opposingLevel =
+            oldOrder.side == Side::Buy ? askLevels_[opposingOffset] : bidLevels_[opposingOffset];
+        if (crosses && opposingLevel.head != INVALID_SLOT &&
+            wouldSelfTrade(oldOrder, orderPool_[opposingLevel.head])) {
+            result.reason = RejectionReason::SelfTradePrevention;
+            return result;
+        }
+    }
     Order replacement = oldOrder;
     replacement.orderId = newOrderId;
     replacement.price = newPrice;

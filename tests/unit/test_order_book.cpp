@@ -2,6 +2,7 @@
 #include <iostream>
 #include <limits>
 #include "lockstep/engine/order_book.hpp"
+#include "lockstep/engine/reference_book.hpp"
 
 namespace {
 
@@ -110,6 +111,7 @@ void testRejectedReplacePreservesOriginalPriority() {
         auto config = makeTestConfig();
         config.maxOrders = 3;
         lockstep::OrderBook book(config);
+        lockstep::ReferenceBook reference;
         const auto opposite =
             side == lockstep::Side::Buy ? lockstep::Side::Sell : lockstep::Side::Buy;
         const lockstep::Price crossing = side == lockstep::Side::Buy ? 160 : 140;
@@ -122,13 +124,18 @@ void testRejectedReplacePreservesOriginalPriority() {
             order.side = dir;
             order.price = price;
             order.quantity = 10;
+            auto referenceOrder = order;
             assert(book.newOrder(order).success);
+            assert(reference.newOrder(referenceOrder).success);
         };
         add(1, 1, side, 150);
         add(2, 2, side, 150);
         add(1, 3, opposite, crossing);
         const auto before = book.computeDigest();
         const auto rejected = book.replaceOrder(1, 1, 4, crossing, 10);
+        const auto refRejected = reference.replaceOrder(1, 1, 4, crossing, 10);
+        assert(!refRejected.success && refRejected.reason == rejected.reason);
+        assert(reference.computeDigest() == before);
         const auto original = book.findOrder(1, 1);
         if (rejected.success || rejected.reason != lockstep::RejectionReason::SelfTradePrevention ||
             !rejected.matches.empty() || !original || book.findOrder(1, 4) ||
@@ -144,7 +151,11 @@ void testRejectedReplacePreservesOriginalPriority() {
         taker.price = 150;
         taker.quantity = 10;
         taker.tif = lockstep::TimeInForce::IOC;
+        auto refTaker = taker;
         const auto fill = book.newOrder(taker);
+        const auto refFill = reference.newOrder(refTaker);
+        assert(refFill.success && refFill.matches.size() == 1);
+        assert(refFill.matches[0].passiveOrderId == 1);
         if (!fill.success || fill.filledQuantity != 10 || fill.matches.size() != 1 ||
             fill.matches[0].passiveOrderId != 1) {
             std::cerr << "Rejected replace lost original FIFO priority\n";
