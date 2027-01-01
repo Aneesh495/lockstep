@@ -28,6 +28,17 @@
 
 using namespace lockstep;
 
+static uint32_t referenceFrameCRC(const uint8_t* bytes, size_t size) {
+    uint32_t crc = 0xFFFFFFFFU;
+    for (size_t i = 0; i < size; ++i) {
+        const uint8_t byte = i >= 32 && i < 36 ? 0 : bytes[i];
+        crc ^= byte;
+        for (int bit = 0; bit < 8; ++bit)
+            crc = (crc >> 1U) ^ ((crc & 1U) ? 0x82F63B78U : 0U);
+    }
+    return crc ^ 0xFFFFFFFFU;
+}
+
 // Test 2: TCP Frame Coalescing - multiple frames in one read
 void testTcpFrameCoalescing() {
     std::cout << "  Testing TCP frame coalescing...\n";
@@ -300,7 +311,10 @@ void testTcpGatewayCreation() {
         FrameHeader h;
         h.setMessageType(MessageType::Heartbeat);
         h.setSequence(i + 1);
-        h.serialize(frames.data() + i * FrameHeader::SIZE, FrameHeader::SIZE);
+        auto* wire = frames.data() + i * FrameHeader::SIZE;
+        h.serialize(wire, FrameHeader::SIZE);
+        h.setCrc32c(referenceFrameCRC(wire, FrameHeader::SIZE));
+        h.serialize(wire, FrameHeader::SIZE);
     }
     TEST_ASSERT(::write(fd, frames.data(), 7) == 7);
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -389,6 +403,8 @@ void testTcpResponseBurst() {
     request.setMessageType(MessageType::Heartbeat);
     request.setSequence(1);
     std::vector<uint8_t> frame(FrameHeader::SIZE);
+    request.serialize(frame.data(), frame.size());
+    request.setCrc32c(referenceFrameCRC(frame.data(), frame.size()));
     request.serialize(frame.data(), frame.size());
     TEST_ASSERT(::write(fd, frame.data(), frame.size()) == static_cast<ssize_t>(frame.size()));
     CommandMessage cmd;
@@ -506,6 +522,8 @@ void testTcpConnectionSlotReuse() {
         request.setSequence(cycle);
         std::vector<uint8_t> frame(FrameHeader::SIZE);
         request.serialize(frame.data(), frame.size());
+        request.setCrc32c(referenceFrameCRC(frame.data(), frame.size()));
+        request.serialize(frame.data(), frame.size());
         int sendFlags = 0;
 #ifdef MSG_NOSIGNAL
         sendFlags = MSG_NOSIGNAL;
@@ -562,17 +580,6 @@ void testTcpConnectionSlotReuse() {
     std::cout << "    Four connections reused one slot without stale response delivery\n";
 }
 
-
-static uint32_t referenceFrameCRC(const uint8_t* bytes, size_t size) {
-    uint32_t crc = 0xFFFFFFFFU;
-    for (size_t i = 0; i < size; ++i) {
-        const uint8_t byte = i >= 32 && i < 36 ? 0 : bytes[i];
-        crc ^= byte;
-        for (int bit = 0; bit < 8; ++bit)
-            crc = (crc >> 1U) ^ ((crc & 1U) ? 0x82F63B78U : 0U);
-    }
-    return crc ^ 0xFFFFFFFFU;
-}
 
 void testRealTCPFrameChecksum() {
     TcpGateway gateway(0, 4);
@@ -646,7 +653,8 @@ void testRealTCPFrameChecksum() {
         const int fd = connectClient();
         auto corrupt = makeFrame(2);
         corrupt[flip] ^= 1;
-        TEST_ASSERT(::write(fd, corrupt.data(), corrupt.size()) == static_cast<ssize_t>(corrupt.size()));
+        const auto written = ::write(fd, corrupt.data(), corrupt.size());
+        TEST_ASSERT(written == static_cast<ssize_t>(corrupt.size()));
         pollfd ready{fd, POLLIN, 0};
         if (::poll(&ready, 1, 300) > 0) {
             uint8_t byte = 0;
@@ -668,9 +676,9 @@ void testRealTCPFrameChecksum() {
     TEST_ASSERT(received && cmd.clientSeq == 7);
     ::close(healthy);
     gateway.stop();
-    std::cout << "    CRC control: response valid=" << responseChecksum
-              << " corrupt accepted=" << corruptAccepted
-              << " corrupt disconnected=" << disconnected << std::endl;
+    std::cout << "    CRC control: response valid=" << responseChecksum;
+    std::cout << " corrupt accepted=" << corruptAccepted;
+    std::cout << " corrupt disconnected=" << disconnected << std::endl;
     TEST_ASSERT(responseChecksum && corruptAccepted == 0 && disconnected == 3);
 }
 

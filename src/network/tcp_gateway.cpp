@@ -263,6 +263,17 @@ bool TcpGateway::parseFrame(ClientConnection& client) {
         return false;
     }
 
+    const std::span<const std::uint8_t> headerBytes(client.readBuffer.data(), FRAME_HEADER_SIZE);
+    const std::span<const std::uint8_t> payloadBytes(client.readBuffer.data() + FRAME_HEADER_SIZE,
+                                                     header->payloadLength());
+    if (!header->verifyChecksum(headerBytes, payloadBytes)) {
+        client.connected = false;
+        ::close(client.socketFd);
+        client.socketFd = -1;
+        client.readBuffer.clear();
+        return false;
+    }
+
     // Extract command
     CommandMessage cmd;
     cmd.clientId = client.clientId;
@@ -316,6 +327,9 @@ void TcpGateway::sendResponse(ClientConnection& client, const ResponseMessage& r
     auto* destination = client.writeBuffer.data() + offset;
     header.serialize(destination, frameSize);
     std::copy(response.payload.begin(), response.payload.end(), destination + FRAME_HEADER_SIZE);
+    const std::span<const std::uint8_t> headerBytes(destination, FRAME_HEADER_SIZE);
+    header.setCrc32c(*FrameHeader::wireChecksum(headerBytes, response.payload));
+    header.serialize(destination, frameSize);
 
     // A new burst gets one immediate nonblocking attempt. Once backpressured,
     // only the POLLOUT path retries; the bounded queue protects slow readers.

@@ -20,7 +20,7 @@ Offset  Size  Field
 
 All integers are in network byte order (big-endian).
 
-CRC32C covers the header with crc32c field set to zero, followed by the payload.
+CRC32C covers the header with crc32c field set to zero, followed by the payload. The TCP gateway validates the complete frame before enqueuing any command. A checksum mismatch closes that connection without acknowledging or applying the corrupted frame; other connections are independent. The gateway computes the checksum on every response, and the client checks it before decoding a receipt. Zero is not an unchecked sentinel (it is valid only when the computed CRC is zero). Header-only parsing remains a framing operation, not payload validation. CRC32C detects accidental corruption, not malicious authentication.
 
 ## Message Types
 

@@ -64,7 +64,8 @@ bool exchange(int socket, MessageType type, uint64_t sequence, const uint8_t* pa
     if (!response)
         return false;
     std::vector<uint8_t> body(response->payloadLength());
-    if (!receiveAll(socket, body.data(), body.size()))
+    if (!receiveAll(socket, body.data(), body.size()) ||
+        !response->verifyChecksum(bytes, body))
         return false;
     if (response->messageType() == MessageType::OrderAccepted) {
         auto accepted = Codec::decodeOrderAccepted(body.data(), body.size());

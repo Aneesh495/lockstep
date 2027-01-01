@@ -83,12 +83,16 @@ def pipeline_round_trip(port, pairs):
         connection.sendall(frames)
         for expected in range(1, 2 * pairs + 1):
             header = receive_exact(connection, 40)
-            magic, version, kind, _, length, _, seq, _, _, reserved = struct.unpack(
+            magic, version, kind, _, length, _, seq, _, received_crc, reserved = struct.unpack(
                 ">IBBHIIQQII", header)
             require((magic, version, kind, length, seq, reserved) ==
                     (0x4C4B5354, 1, 101, 56, expected, 0),
                     f"Unexpected pipelined response {expected}")
             payload = receive_exact(connection, length)
+            checksum_header = bytearray(header)
+            struct.pack_into(">I", checksum_header, 32, 0)
+            require(crc32c(checksum_header + payload) == received_crc,
+                    f"Response checksum mismatch at {expected}")
             require(struct.unpack_from(">I", payload)[0] == 1 and
                     struct.unpack_from(">Q", payload, 32)[0] == expected,
                     f"Wrong receipt identity at {expected}")
