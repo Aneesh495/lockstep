@@ -4,6 +4,10 @@
 
 namespace lockstep {
 
+namespace {
+constexpr std::size_t WARMED_EXPOSURE_LIMIT = 64;
+}
+
 void RiskEngine::setClientLimits(ClientId clientId, const RiskLimits& limits) {
     clients_[clientId].clientId = clientId;
     clients_[clientId].limits = limits;
@@ -72,7 +76,8 @@ std::pair<bool, RejectionReason> RiskEngine::checkNewOrder(
     }
 
     // Check max position (worst case)
-    Position currentPosition = getOpenPosition(clientId, instrumentId);
+    const auto position = state->positions.find(instrumentId);
+    Position currentPosition = position == state->positions.end() ? 0 : position->second;
     auto instrument = state->openByInstrument.find(instrumentId);
     Quantity instrumentOpen = 0;
     if (instrument != state->openByInstrument.end()) {
@@ -143,7 +148,10 @@ void RiskEngine::releaseOrder(ClientId clientId, InstrumentId instrumentId, Side
     if (it != state->openByInstrument.end()) {
         auto& open = side == Side::Buy ? it->second.first : it->second.second;
         open = open > quantity ? open - quantity : 0;
-        if (it->second.first == 0 && it->second.second == 0)
+        // Keep small warmed zero-exposure buckets for repeated orders.
+        // Above the bound, discard empty buckets without evicting live exposure.
+        if (it->second.first == 0 && it->second.second == 0 &&
+            state->openByInstrument.size() > WARMED_EXPOSURE_LIMIT)
             state->openByInstrument.erase(it);
     }
 
@@ -182,7 +190,14 @@ void RiskEngine::onMassCancel(ClientId clientId) {
     state->openSellQuantity = 0;
     state->openBuyNotional = 0;
     state->openSellNotional = 0;
-    state->openByInstrument.clear();
+    if (state->openByInstrument.size() > WARMED_EXPOSURE_LIMIT) {
+        state->openByInstrument.clear();
+    } else {
+        for (auto& [instrument, open] : state->openByInstrument) {
+            (void)instrument;
+            open = {0, 0};
+        }
+    }
 }
 
 ClientState* RiskEngine::getClientState(ClientId clientId) {
@@ -265,15 +280,6 @@ std::uint64_t RiskEngine::computeDigest() const {
 
 Notional RiskEngine::computeNotional(Price price, Quantity quantity) const {
     return static_cast<Notional>(price) * static_cast<Notional>(quantity);
-}
-
-Position RiskEngine::getOpenPosition(ClientId clientId, InstrumentId instrumentId) const {
-    const ClientState* state = getClientState(clientId);
-    if (!state)
-        return 0;
-
-    auto it = state->positions.find(instrumentId);
-    return (it != state->positions.end()) ? it->second : 0;
 }
 
 void RiskEngine::clear() {

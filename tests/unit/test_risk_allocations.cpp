@@ -45,4 +45,19 @@ int main() {
     assert(allocations == 0);
     std::string error;
     assert(risk.checkInvariants(error));
+
+    // The warm cache must not cap live exposure or grow without bound.
+    for (InstrumentId i = 100; i < 196; ++i)
+        risk.reserveOrder(7, i, Side::Buy, 150, 1);
+    assert(risk.getClientState(7)->openOrderCount == 96);
+    assert(risk.checkInvariants(error));
+    for (InstrumentId i = 100; i < 196; ++i)
+        risk.releaseOrder(7, i, Side::Buy, 150, 1);
+    assert(risk.getClientState(7)->openByInstrument.size() <= 64);
+    assert(risk.checkInvariants(error));
+    for (InstrumentId i = 100; i < 196; ++i)
+        risk.reserveOrder(7, i, Side::Sell, 150, 1);
+    risk.onMassCancel(7);
+    assert(risk.getClientState(7)->openByInstrument.size() <= 64);
+    assert(risk.checkInvariants(error));
 }

@@ -24,6 +24,7 @@ struct ClientState {
     Notional openBuyNotional = 0;
     Notional openSellNotional = 0;
     // Derived from resting orders; quantities are (buy, sell) per instrument.
+    // Zero-valued warmed buckets are an optional nonpersistent lookup cache.
     std::unordered_map<InstrumentId, std::pair<Quantity, Quantity>> openByInstrument;
 
     // Reserved for pending fills
@@ -88,7 +89,6 @@ class RiskEngine {
     bool killSwitchActive_ = false;
 
     Notional computeNotional(Price price, Quantity quantity) const;
-    Position getOpenPosition(ClientId clientId, InstrumentId instrumentId) const;
 };
 
 }  // namespace lockstep
