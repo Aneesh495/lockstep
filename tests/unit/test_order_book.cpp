@@ -1,8 +1,8 @@
+#include <algorithm>
+#include <array>
 #include <cassert>
 #include <iostream>
 #include <limits>
-#include <array>
-#include <algorithm>
 #include <vector>
 #include "lockstep/engine/order_book.hpp"
 #include "lockstep/engine/reference_book.hpp"
@@ -288,9 +288,11 @@ void testNonRestingOrdersIgnoreSaturatedOwnLevel() {
             incoming.tif = tif;
             incoming.quantity = 1;
             auto result = book.newOrder(incoming);
-            const auto want = tif == TimeInForce::IOC ? RejectionReason::None
-                : tif == TimeInForce::FOK ? RejectionReason::FOKCannotFill
-                : RejectionReason::InvalidQuantity;
+            auto want = RejectionReason::InvalidQuantity;
+            if (tif == TimeInForce::IOC)
+                want = RejectionReason::None;
+            if (tif == TimeInForce::FOK)
+                want = RejectionReason::FOKCannotFill;
             if (result.success != (tif == TimeInForce::IOC) || result.reason != want ||
                 result.filledQuantity != 0 || !result.matches.empty() ||
                 book.computeDigest() != digest || book.nextMatchId() != matchId) {
@@ -306,9 +308,9 @@ void testFokAtomicPriceTimeOracle() {
     using namespace lockstep;
     unsigned cases = 0;
     for (const auto side : {Side::Buy, Side::Sell}) {
-        const std::array<Price, 4> prices = side == Side::Buy
-            ? std::array<Price, 4>{140, 140, 170, 180}
-            : std::array<Price, 4>{180, 180, 150, 140};
+        std::array<Price, 4> prices{140, 140, 170, 180};
+        if (side == Side::Sell)
+            prices = {180, 180, 150, 140};
         const std::array<Quantity, 4> quantities{2, 3, 4, 5};
         for (unsigned own = 0; own <= 4; ++own) {
             for (Price limit : {130, 140, 150, 170, 180, 190}) {
@@ -331,8 +333,10 @@ void testFokAtomicPriceTimeOracle() {
                     std::array<Quantity, 4> fills{};
                     Quantity remainder = demand;
                     for (unsigned i = 0; i < 4; ++i) {
-                        const bool crosses = side == Side::Buy ? limit >= prices[i] : limit <= prices[i];
-                        if (!crosses || i == own || remainder == 0) break;
+                        const bool buy = side == Side::Buy;
+                        const bool crosses = buy ? limit >= prices[i] : limit <= prices[i];
+                        if (!crosses || i == own || remainder == 0)
+                            break;
                         fills[i] = std::min(remainder, quantities[i]);
                         remainder -= fills[i];
                     }
@@ -351,7 +355,8 @@ void testFokAtomicPriceTimeOracle() {
                     assert(res.success == (remainder == 0));
                     if (remainder != 0) {
                         assert(res.reason == RejectionReason::FOKCannotFill);
-                        assert(res.matches.empty() && res.filledQuantity == 0 && taker.executedQuantity == 0);
+                        assert(res.matches.empty());
+                        assert(res.filledQuantity == 0 && taker.executedQuantity == 0);
                         assert(book.computeDigest() == digest && book.nextMatchId() == nextMatch);
                         for (unsigned i = 0; i < 4; ++i) {
                             const auto passive = book.findOrder(i == own ? 9 : i + 1, i + 1);
@@ -366,7 +371,8 @@ void testFokAtomicPriceTimeOracle() {
                         taker.tif = TimeInForce::IOC;
                         const auto next = book.newOrder(taker);
                         assert(next.success && next.matches.size() == 1);
-                        assert(next.matches[0].passiveOrderId == 1 && next.matches[0].matchId == nextMatch);
+                        assert(next.matches[0].passiveOrderId == 1);
+                        assert(next.matches[0].matchId == nextMatch);
                     } else {
                         assert(res.filledQuantity == demand && taker.executedQuantity == demand);
                         unsigned output = 0;
@@ -376,13 +382,19 @@ void testFokAtomicPriceTimeOracle() {
                                 assert(output < res.matches.size());
                                 const auto& match = res.matches[output];
                                 assert(match.passiveOrderId == i + 1 && match.price == prices[i]);
-                                assert(match.quantity == fills[i] && match.matchId == nextMatch + output);
+                                assert(match.quantity == fills[i]);
+                                assert(match.matchId == nextMatch + output);
                                 ++output;
                             }
-                            if (fills[i] == quantities[i]) assert(!passive);
-                            else assert(passive && passive->get().remainingQuantity() == quantities[i] - fills[i]);
+                            if (fills[i] == quantities[i]) {
+                                assert(!passive);
+                            } else {
+                                assert(passive);
+                                assert(passive->get().remainingQuantity() == quantities[i] - fills[i]);
+                            }
                         }
-                        assert(output == res.matches.size() && book.nextMatchId() == nextMatch + output);
+                        assert(output == res.matches.size());
+                        assert(book.nextMatchId() == nextMatch + output);
                     }
                     std::string error;
                     assert(book.checkInvariants(error));

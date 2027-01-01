@@ -162,7 +162,17 @@ class OrderBook {
     void removeFromQueue(SlotIndex orderSlot, PriceLevel& level);
 
     // Matching
+    struct PlannedFill {
+        SlotIndex slot;
+        PriceOffset offset;
+        Quantity quantity;
+    };
+    bool buildFokPlan(const Order& aggressor, std::vector<PlannedFill>* plan) const;
+    Result executeFokPlan(Order& aggressor);
     Result matchOrder(Order& aggressor);
+    void applyFill(Order& aggressor, PriceLevel& level, SlotIndex slot,
+                   Quantity quantity, Result& result);
+    void clearEmptyOpposingLevel(Side aggressorSide, PriceOffset offset);
 
     // Self-trade prevention
     bool wouldSelfTrade(const Order& aggressor, const Order& passive) const;
@@ -174,6 +184,7 @@ class OrderBook {
 
    private:
     std::vector<Match> matchBuffer_;
+    std::vector<PlannedFill> fokPlan_;
     Config config_;
     std::uint32_t numPriceLevels_;
 
