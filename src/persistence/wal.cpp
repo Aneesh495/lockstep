@@ -52,8 +52,26 @@ WalWriter::WalWriter(const std::string& path) : path_(path), fd_(-1), position_(
     fd_ = ::open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (fd_ >= 0) {
         off_t end = ::lseek(fd_, 0, SEEK_END);
-        if (end >= 0) {
-            position_ = static_cast<std::uint64_t>(end);
+        if (end < 0) {
+            close();
+            return;
+        }
+        position_ = static_cast<std::uint64_t>(end);
+        // The append-only writer must not place new records beyond an
+        // unvalidated torn or corrupt tail. Recovery may explicitly repair
+        // an incomplete suffix before reopening. Existing non-empty WALs
+        // require one sequential validation pass, not per-append scanning.
+        if (position_ != 0) {
+            WalReader reader(path);
+            WalRecord record;
+            WalStatus status;
+            do {
+                status = reader.readRecord(record);
+            } while (status == WalStatus::Ok);
+            if (status != WalStatus::CleanEof || reader.position() != position_) {
+                close();
+                return;
+            }
         }
         if (isNew) {
             syncDirectory(path);

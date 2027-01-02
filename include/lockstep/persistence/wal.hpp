@@ -43,6 +43,8 @@ struct WalRecord {
 
 class WalWriter {
    public:
+    // Single-writer contract: existing nonempty files are checked once. A
+    // torn or corrupt prefix is refused without truncation.
     explicit WalWriter(const std::string& path);
     ~WalWriter();
 
