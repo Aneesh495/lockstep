@@ -240,8 +240,8 @@ Quantity ReferenceBook::askQuantity(Price price) const {
     return qty;
 }
 
-Quantity ReferenceBook::totalBidQuantity() const {
-    Quantity total = 0;
+std::uint64_t ReferenceBook::totalBidQuantity() const {
+    std::uint64_t total = 0;
     for (const auto& [price, queue] : bids_) {
         for (const auto& order : queue) {
             total += order.remainingQuantity();
@@ -250,8 +250,8 @@ Quantity ReferenceBook::totalBidQuantity() const {
     return total;
 }
 
-Quantity ReferenceBook::totalAskQuantity() const {
-    Quantity total = 0;
+std::uint64_t ReferenceBook::totalAskQuantity() const {
+    std::uint64_t total = 0;
     for (const auto& [price, queue] : asks_) {
         for (const auto& order : queue) {
             total += order.remainingQuantity();

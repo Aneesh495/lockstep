@@ -69,8 +69,8 @@ class ReferenceBook {
                 f(o);
         }
     }
-    Quantity totalBidQuantity() const;
-    Quantity totalAskQuantity() const;
+    std::uint64_t totalBidQuantity() const;
+    std::uint64_t totalAskQuantity() const;
 
     std::uint64_t computeDigest() const;
 

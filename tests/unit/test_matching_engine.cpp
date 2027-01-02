@@ -1,8 +1,10 @@
 #include <cassert>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 #include "lockstep/engine/matching_engine.hpp"
+#include "lockstep/network/client_book.hpp"
 
 namespace {
 
@@ -204,6 +206,46 @@ void testReservedInstrumentId() {
     assert(engine.totalOrderCount() == 0);
 }
 
+void testDepthTotalsBeyondSingleLevelRange() {
+    using namespace lockstep;
+    MatchingEngine engine(makeTestConfig());
+    ReferenceBook reference;
+    constexpr Quantity q = std::numeric_limits<Quantity>::max();
+    constexpr std::uint64_t expected = 2ULL * q;
+    for (Side side : {Side::Buy, Side::Sell}) {
+        for (int i = 0; i < 2; ++i) {
+            Order order;
+            order.clientId = 1;
+            order.orderId = static_cast<OrderId>((side == Side::Buy ? 1 : 3) + i);
+            order.instrumentId = 1;
+            order.side = side;
+            order.price = (side == Side::Buy ? 120 : 180) + i;
+            order.quantity = q;
+            auto copy = order;
+            assert(engine.newOrder(order).success);
+            assert(reference.newOrder(copy).success);
+        }
+    }
+    ClientBook client(1);
+    client.installSnapshot({{120, q}, {121, q}}, {{180, q}, {181, q}}, 4, 0);
+    const auto* book = engine.getBook(1);
+    std::cout << "Depth totals: expected " << expected << ", optimized "
+              << book->totalBidQuantity() << "/" << book->totalAskQuantity() << ", reference "
+              << reference.totalBidQuantity() << "/" << reference.totalAskQuantity() << ", client "
+              << client.totalBidQuantity() << "/" << client.totalAskQuantity() << std::endl;
+    assert(book->bidQuantity(120) == q && book->askQuantity(180) == q);
+    assert(book->totalBidQuantity() == expected && book->totalAskQuantity() == expected);
+    assert(reference.totalBidQuantity() == expected && reference.totalAskQuantity() == expected);
+    assert(client.totalBidQuantity() == expected && client.totalAskQuantity() == expected);
+    assert(engine.cancelOrder(1, 1, 1).success);
+    assert(reference.cancelOrder(1, 1).success);
+    client.installSnapshot({{121, q}}, {{180, q}, {181, q}}, 5, 0);
+    assert(book->totalBidQuantity() == q && reference.totalBidQuantity() == q &&
+           client.totalBidQuantity() == q);
+    assert(book->totalAskQuantity() == expected && reference.totalAskQuantity() == expected &&
+           client.totalAskQuantity() == expected);
+}
+
 }  // namespace
 
 int runMatchingEngineTests() {
@@ -215,5 +257,6 @@ int runMatchingEngineTests() {
     testKillSwitch();
     testAmbiguousInstrumentlessCancel();
     testReservedInstrumentId();
+    testDepthTotalsBeyondSingleLevelRange();
     return 0;
 }

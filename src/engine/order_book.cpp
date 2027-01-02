@@ -408,16 +408,16 @@ Quantity OrderBook::askQuantity(Price price) const {
     return askLevels_[offset].totalQuantity;
 }
 
-Quantity OrderBook::totalBidQuantity() const {
-    Quantity total = 0;
+std::uint64_t OrderBook::totalBidQuantity() const {
+    std::uint64_t total = 0;
     for (const auto& level : bidLevels_) {
         total += level.totalQuantity;
     }
     return total;
 }
 
-Quantity OrderBook::totalAskQuantity() const {
-    Quantity total = 0;
+std::uint64_t OrderBook::totalAskQuantity() const {
+    std::uint64_t total = 0;
     for (const auto& level : askLevels_) {
         total += level.totalQuantity;
     }
