@@ -1,5 +1,6 @@
 #include <cassert>
 #include <iostream>
+#include <utility>
 #include "lockstep/engine/matching_engine.hpp"
 
 namespace {
@@ -137,6 +138,44 @@ void testKillSwitch() {
     std::cout << "  [PASS] Matching engine kill switch\n";
 }
 
+void testAmbiguousInstrumentlessCancel() {
+    for (bool reverse : {false, true}) {
+        auto config = makeTestConfig();
+        auto second = config.instruments.front();
+        second.id = 2;
+        config.instruments.push_back(second);
+        if (reverse)
+            std::swap(config.instruments[0], config.instruments[1]);
+        lockstep::MatchingEngine engine(config);
+        lockstep::Order order;
+        order.clientId = 1;
+        order.orderId = 42;
+        order.instrumentId = reverse ? 2 : 1;
+        order.side = lockstep::Side::Buy;
+        order.price = 150;
+        order.quantity = 20;
+        assert(engine.newOrder(order).success);
+        order.instrumentId = reverse ? 1 : 2;
+        assert(engine.newOrder(order).success);
+        // The legacy cancel has no instrument field. Never choose a book
+        // according to hash traversal order when both are live.
+        const auto ambiguous = engine.cancelOrder(1, 42);
+        assert(!ambiguous.success);
+        assert(ambiguous.reason == lockstep::RejectionReason::InvalidMessage);
+        assert(engine.totalOrderCount() == 2);
+        assert(engine.getBook(1)->findOrder(1, 42));
+        assert(engine.getBook(2)->findOrder(1, 42));
+        std::string error;
+        assert(engine.verifyAgainstReference(error));
+        assert(engine.cancelOrder(1, 42, 2).success);
+        assert(engine.cancelOrder(1, 42).success);
+        assert(engine.totalOrderCount() == 0);
+        assert(!engine.cancelOrder(1, 42).success);
+        assert(engine.verifyAgainstReference(error));
+    }
+    std::cout << "  [PASS] Ambiguous instrumentless cancellation is atomic\n";
+}
+
 }  // namespace
 
 int runMatchingEngineTests() {
@@ -146,5 +185,6 @@ int runMatchingEngineTests() {
     testDifferential();
     testInvariants();
     testKillSwitch();
+    testAmbiguousInstrumentlessCancel();
     return 0;
 }

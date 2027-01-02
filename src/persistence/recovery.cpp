@@ -36,13 +36,17 @@ bool RecoveryManager::applyRecord(MatchingEngine& engine, RiskEngine& risk, cons
     }
     engine.clock().set(record.timestamp);
     MatchingEngine::Result result;
-    auto find = [&](ClientId client, OrderId id) -> std::optional<Order> {
+    auto find = [&](ClientId client, OrderId id) -> std::pair<std::optional<Order>, bool> {
+        std::optional<Order> found;
         for (const auto& cfg : engine.config().instruments) {
             auto o = engine.getBook(cfg.id)->findOrder(client, id);
-            if (o)
-                return o->get();
+            if (o) {
+                if (found)
+                    return {std::nullopt, true};
+                found = o->get();
+            }
         }
-        return std::nullopt;
+        return {found, false};
     };
     auto initialize = [&](ClientId id) {
         if (!risk.getClientState(id)) {
@@ -96,10 +100,11 @@ bool RecoveryManager::applyRecord(MatchingEngine& engine, RiskEngine& risk, cons
             error = "Invalid ReplaceOrder payload";
             return false;
         }
-        auto old = find(p->clientId, p->oldOrderId);
+        auto [old, ambiguous] = find(p->clientId, p->oldOrderId);
         if (!old) {
             result.commandSeq = engine.nextCommandSeq();
-            result.reason = RejectionReason::OrderNotFound;
+            result.reason =
+                ambiguous ? RejectionReason::InvalidMessage : RejectionReason::OrderNotFound;
         } else {
             instrument = old->instrumentId;
             aggressorSide = old->side;

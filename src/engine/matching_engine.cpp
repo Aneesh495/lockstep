@@ -89,42 +89,37 @@ MatchingEngine::Result MatchingEngine::cancelOrder(ClientId clientId, OrderId or
     Result result;
     result.commandSeq = nextCommandSeq();
 
-    if (instrumentId != INVALID_INSTRUMENT_ID) {
-        auto it = books_.find(instrumentId);
-        if (it == books_.end()) {
-            result.reason = RejectionReason::UnknownInstrument;
+    if (instrumentId == INVALID_INSTRUMENT_ID) {
+        // Legacy cancellation identifies only the client/order pair. Scan
+        // without mutation, and refuse ambiguity before choosing a book.
+        for (const auto& [id, book] : books_) {
+            if (!book->findOrder(clientId, orderId))
+                continue;
+            if (instrumentId != INVALID_INSTRUMENT_ID) {
+                result.reason = RejectionReason::InvalidMessage;
+                return result;
+            }
+            instrumentId = id;
+        }
+        if (instrumentId == INVALID_INSTRUMENT_ID) {
+            result.reason = RejectionReason::OrderNotFound;
             return result;
         }
+    }
 
-        auto bookResult = it->second->cancelOrder(clientId, orderId);
-        result.success = bookResult.success;
-        result.reason = bookResult.reason;
+    auto it = books_.find(instrumentId);
+    if (it == books_.end()) {
+        result.reason = RejectionReason::UnknownInstrument;
+        return result;
+    }
+    auto bookResult = it->second->cancelOrder(clientId, orderId);
+    result.success = bookResult.success;
+    result.reason = bookResult.reason;
 
-        if (config_.useReferenceBook) {
-            auto refIt = refBooks_.find(instrumentId);
-            if (refIt != refBooks_.end()) {
-                refIt->second->cancelOrder(clientId, orderId);
-            }
-        }
-    } else {
-        // Search all instruments
-        for (auto& [id, book] : books_) {
-            auto bookResult = book->cancelOrder(clientId, orderId);
-            if (bookResult.success) {
-                result.success = true;
-
-                if (config_.useReferenceBook) {
-                    auto refIt = refBooks_.find(id);
-                    if (refIt != refBooks_.end()) {
-                        refIt->second->cancelOrder(clientId, orderId);
-                    }
-                }
-                break;
-            }
-        }
-
-        if (!result.success) {
-            result.reason = RejectionReason::OrderNotFound;
+    if (config_.useReferenceBook) {
+        auto refIt = refBooks_.find(instrumentId);
+        if (refIt != refBooks_.end()) {
+            refIt->second->cancelOrder(clientId, orderId);
         }
     }
 

@@ -90,6 +90,8 @@ Offset  Size  Field
 28      4     reserved
 ```
 
+The legacy cancel and replace identify a live order by client and order ID without an instrument field. If that pair exists in more than one instrument, reject the request as `InvalidMessage` (23) before changing either book or risk reservations. If no live order matches, return `OrderNotFound`; a direct engine API may specify an instrument explicitly. No wire layout is changed.
+
 ### OrderAccepted (56 bytes)
 
 ```
