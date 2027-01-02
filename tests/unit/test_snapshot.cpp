@@ -1,8 +1,8 @@
 #include <cstdlib>
-#include "lockstep/persistence/snapshot.hpp"
+#include <iterator>
 #include "lockstep/common/crc32c.hpp"
 #include "lockstep/common/endian.hpp"
-#include <iterator>
+#include "lockstep/persistence/snapshot.hpp"
 
 #define TEST_ASSERT(cond)                                                                       \
     do {                                                                                        \
@@ -251,14 +251,16 @@ void testSnapshotBindsPersistedOrderMetadata() {
         footer.writeU32(crc);
         {
             std::ofstream out(path, std::ios::binary | std::ios::trunc);
-            out.write(reinterpret_cast<const char*>(changed.data()), changed.size());
+            out.write(reinterpret_cast<const char*>(changed.data()),
+                      static_cast<std::streamsize>(changed.size()));
             TEST_ASSERT(out.good());
         }
         MatchingEngine restored(cfg);
         RiskEngine restoredRisk;
         SnapshotReader reader(path);
         const auto accepted = reader.read(restored, restoredRisk);
-        std::cout << "Resting order metadata field " << field << " accepted: " << accepted << std::endl;
+        std::cout << "Resting order metadata field " << field << " accepted: " << accepted
+                  << std::endl;
         TEST_ASSERT(!accepted);
         TEST_ASSERT(restored.totalOrderCount() == 0);
         TEST_ASSERT(reader.error().find("digest mismatch") != std::string::npos);
