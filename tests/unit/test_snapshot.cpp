@@ -240,11 +240,10 @@ void testSnapshotBindsPersistedOrderMetadata() {
         original.assign(std::istreambuf_iterator<char>(in), {});
     }
     TEST_ASSERT(original.size() > 192);
-    constexpr std::size_t orderOffset = 72 + 48;
     // These fields are serialized authoritative metadata, not pool links.
     // Recompute the outer file CRC to isolate the independent state digest.
-    constexpr std::size_t fields[] = {8, orderOffset + 40, orderOffset + 48,
-                                      orderOffset + 56, orderOffset + 64};
+    // Header timestamp at 8; order record at 72 + 48 with sequence/time fields at 40..64.
+    constexpr std::size_t fields[] = {8, 160, 168, 176, 184};
     for (const auto field : fields) {
         auto changed = original;
         changed[field + 7] ^= 1;
