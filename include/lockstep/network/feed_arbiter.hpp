@@ -65,7 +65,7 @@ class FeedArbiter {
     std::uint64_t bufferOverflows() const { return bufferOverflows_; }
     std::uint64_t sessionChanges() const { return sessionChanges_; }
 
-    // Gap info
+    // Gap info: half-open missing interval [start, end).
     std::uint64_t gapStart() const { return gapStart_; }
     std::uint64_t gapEnd() const { return gapEnd_; }
     bool hasGap() const { return state_ == State::Gap; }
@@ -81,6 +81,7 @@ class FeedArbiter {
 
     State state_ = State::Healthy;
     std::uint64_t nextExpectedSeq_ = 0;
+    std::uint64_t highestObservedSeq_ = 0;
     std::uint64_t decodedRecords_ = 0;
     std::uint64_t processedEvents_ = 0;
     std::uint64_t duplicatesDiscarded_ = 0;

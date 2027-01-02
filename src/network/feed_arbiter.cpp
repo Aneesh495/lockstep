@@ -152,6 +152,8 @@ void FeedArbiter::onPacket(char channel, std::uint32_t sessionId, std::uint64_t 
     state.lastPacketSeq = packetSeq;
     state.receivedPackets++;
 
+    // Remember validated sequences even when their payload cannot fit in the buffer.
+    highestObservedSeq_ = std::max(highestObservedSeq_, firstEventSeq + eventCount - 1);
     decodedRecords_ += parsed.size();
     for (const auto& event : parsed)
         bufferEvent(event);
@@ -179,7 +181,6 @@ void FeedArbiter::bufferEvent(const BufferedEvent& event) {
     if (event.eventSeq - nextExpectedSeq_ >= maxBufferSize_ ||
         readyEvents_.size() + eventBuffer_.size() >= maxBufferSize_) {
         // Buffer overflow
-        state_ = State::Gap;
         bufferOverflows_++;
         return;
     }
@@ -190,33 +191,26 @@ void FeedArbiter::bufferEvent(const BufferedEvent& event) {
 void FeedArbiter::tryEmitEvents() {
     while (true) {
         auto it = eventBuffer_.find(nextExpectedSeq_);
-        if (it == eventBuffer_.end()) {
-            // Check for gap
-            if (!eventBuffer_.empty()) {
-                std::uint64_t minSeq = eventBuffer_.begin()->first;
-                if (minSeq > nextExpectedSeq_) {
-                    if (state_ != State::Gap) {
-                        gapsDetected_++;
-                    }
-                    gapStart_ = nextExpectedSeq_;
-                    gapEnd_ = minSeq;
-                    state_ = State::Gap;
-                }
-            }
+        if (it == eventBuffer_.end())
             break;
-        }
 
-        // Emit event
         readyEvents_.push_back(std::move(it->second));
         eventBuffer_.erase(it);
         nextExpectedSeq_++;
+    }
 
-        // Update state
-        if (state_ == State::Gap && gapEnd_ > 0 && nextExpectedSeq_ >= gapEnd_) {
-            state_ = State::Healthy;
-            gapStart_ = 0;
-            gapEnd_ = 0;
-        }
+    // Even an empty buffer can hide a known dropped tail. Use the first
+    // retained sequence as the exclusive end, or one past the observed tail.
+    if (nextExpectedSeq_ <= highestObservedSeq_ && highestObservedSeq_ != 0) {
+        if (state_ != State::Gap)
+            gapsDetected_++;
+        state_ = State::Gap;
+        gapStart_ = nextExpectedSeq_;
+        gapEnd_ = eventBuffer_.empty() ? highestObservedSeq_ + 1 : eventBuffer_.begin()->first;
+    } else {
+        state_ = State::Healthy;
+        gapStart_ = 0;
+        gapEnd_ = 0;
     }
 }
 
@@ -242,6 +236,7 @@ void FeedArbiter::applySnapshot(std::uint64_t snapshotSeq, std::uint32_t newSess
         if (newSessionId != sessionId_) {
             readyEvents_.clear();
             eventBuffer_.clear();
+            highestObservedSeq_ = 0;
         }
         sessionId_ = newSessionId;
     }
@@ -279,6 +274,7 @@ void FeedArbiter::resetStats() {
     corruptDiscarded_ = 0;
     bufferOverflows_ = 0;
     sessionChanges_ = 0;
+    highestObservedSeq_ = 0;
     gapStart_ = 0;
     gapEnd_ = 0;
     state_ = State::Healthy;
