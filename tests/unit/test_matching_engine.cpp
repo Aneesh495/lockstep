@@ -138,14 +138,14 @@ void testKillSwitch() {
     std::cout << "  [PASS] Matching engine kill switch\n";
 }
 
-
 void testAmbiguousInstrumentlessCancel() {
     for (bool reverse : {false, true}) {
         auto config = makeTestConfig();
         auto second = config.instruments.front();
         second.id = 2;
         config.instruments.push_back(second);
-        if (reverse) std::swap(config.instruments[0], config.instruments[1]);
+        if (reverse)
+            std::swap(config.instruments[0], config.instruments[1]);
         lockstep::MatchingEngine engine(config);
         lockstep::Order order;
         order.clientId = 1;

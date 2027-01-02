@@ -16,6 +16,7 @@
 #include "lockstep/persistence/recovery.hpp"
 #include "lockstep/persistence/snapshot.hpp"
 #include "lockstep/persistence/wal.hpp"
+#include "lockstep/protocol/codec.hpp"
 #include "lockstep/risk/risk_engine.hpp"
 
 namespace {
@@ -558,6 +559,56 @@ void testSnapshotCorruptRejected() {
     std::cout << "  [PASS] Corrupt snapshot rejected\n";
 }
 
+
+void testAmbiguousPersistedOrderIdentity() {
+    auto config = makeConfig();
+    auto second = config.instruments.front();
+    second.id = 2;
+    config.instruments.push_back(second);
+    lockstep::MatchingEngine engine(config);
+    lockstep::RiskEngine risk;
+    std::string error;
+    lockstep::MatchingEngine::Result result;
+    for (lockstep::InstrumentId instrument : {1u, 2u}) {
+        lockstep::NewOrderPayload p{};
+        p.clientId = 1;
+        p.orderId = 42;
+        p.instrumentId = instrument;
+        p.side = lockstep::Side::Buy;
+        p.tif = lockstep::TimeInForce::GTC;
+        p.price = 150;
+        p.quantity = 20;
+        lockstep::WalRecord record;
+        record.commandSeq = engine.currentCommandSeq();
+        record.recordKind = static_cast<std::uint8_t>(lockstep::MessageType::NewOrder);
+        record.payload.resize(sizeof(p));
+        TEST_ASSERT(lockstep::Codec::encodeNewOrder(p, record.payload.data(), record.payload.size()) ==
+                    record.payload.size());
+        TEST_ASSERT(lockstep::RecoveryManager::applyRecord(engine, risk, record, error, &result));
+        TEST_ASSERT(result.success);
+    }
+    auto riskBefore = risk.computeDigest();
+    lockstep::ReplaceOrderPayload replace{};
+    replace.clientId = 1;
+    replace.oldOrderId = 42;
+    replace.newOrderId = 43;
+    replace.newPrice = 151;
+    replace.newQuantity = 30;
+    lockstep::WalRecord record;
+    record.commandSeq = engine.currentCommandSeq();
+    record.recordKind = static_cast<std::uint8_t>(lockstep::MessageType::ReplaceOrder);
+    record.payload.resize(sizeof(replace));
+    TEST_ASSERT(lockstep::Codec::encodeReplaceOrder(replace, record.payload.data(),
+                                                   record.payload.size()) == record.payload.size());
+    TEST_ASSERT(lockstep::RecoveryManager::applyRecord(engine, risk, record, error, &result));
+    TEST_ASSERT(!result.success && result.reason == lockstep::RejectionReason::InvalidMessage);
+    TEST_ASSERT(engine.getBook(1)->findOrder(1, 42) && engine.getBook(2)->findOrder(1, 42));
+    TEST_ASSERT(!engine.getBook(1)->findOrder(1, 43) && !engine.getBook(2)->findOrder(1, 43));
+    TEST_ASSERT(risk.computeDigest() == riskBefore);
+    TEST_ASSERT(engine.verifyAgainstReference(error));
+    std::cout << "  [PASS] Ambiguous persisted replace preserves books and risk\n";
+}
+
 }  // namespace
 
 int runRecoveryTests() {
@@ -571,5 +622,6 @@ int runRecoveryTests() {
     testWalSequenceAnomaliesRejected();
     testTornFinalTailRecoverable();
     testSnapshotCorruptRejected();
+    testAmbiguousPersistedOrderIdentity();
     return 0;
 }
