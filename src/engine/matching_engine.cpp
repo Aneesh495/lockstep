@@ -1,6 +1,7 @@
 #include "lockstep/engine/matching_engine.hpp"
 #include <algorithm>
 #include <stdexcept>
+#include "lockstep/common/stable_digest.hpp"
 
 namespace lockstep {
 
@@ -209,7 +210,7 @@ std::uint32_t MatchingEngine::totalOrderCount() const {
     return total;
 }
 
-std::uint64_t MatchingEngine::computeStateDigest() const {
+std::uint64_t MatchingEngine::computeLegacyStateDigestV2() const {
     std::uint64_t digest = 0;
 
     // Hash instrument configs in order
@@ -228,6 +229,36 @@ std::uint64_t MatchingEngine::computeStateDigest() const {
     digest ^= eventSeq_ * 0x9ddfea08eb382d69ULL;
 
     return digest;
+}
+
+std::uint64_t MatchingEngine::computeStateDigest() const {
+    // A canonical sequence of instrument/config/book records prevents the
+    // commutative XOR alias when a book moves between distinct instruments.
+    // This is a deterministic diagnostic checksum, not a cryptographic hash.
+    auto configs = config_.instruments;
+    std::sort(configs.begin(), configs.end(),
+              [](const auto& a, const auto& b) { return a.id < b.id; });
+    StableDigest digest;
+    digest.update(static_cast<std::uint64_t>(3));  // digest scheme
+    digest.update(static_cast<std::uint64_t>(configs.size()));
+    for (const auto& instr : configs) {
+        const auto& book = *books_.at(instr.id);
+        digest.update(static_cast<std::uint64_t>(instr.id));
+        digest.update(static_cast<std::uint64_t>(instr.minPrice));
+        digest.update(static_cast<std::uint64_t>(instr.maxPrice));
+        digest.update(static_cast<std::uint64_t>(instr.tickSize));
+        digest.update(static_cast<std::uint64_t>(instr.maxOrdersPerLevel));
+        digest.update(static_cast<std::uint64_t>(instr.maxPriceLevels));
+        digest.update(static_cast<std::uint64_t>(instr.maxQuantity));
+        digest.update(static_cast<std::uint64_t>(book.orderCount()));
+        digest.update(book.computeDigest());
+        digest.update(book.nextMatchId());
+    }
+    digest.update(commandSeq_);
+    digest.update(eventSeq_);
+    digest.update(totalMatches_);
+    digest.update(static_cast<std::uint8_t>(killSwitchActive_));
+    return digest.finalize();
 }
 
 bool MatchingEngine::verifyAgainstReference(std::string& error) const {

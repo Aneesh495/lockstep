@@ -77,6 +77,8 @@ class MatchingEngine {
 
     // State digest
     std::uint64_t computeStateDigest() const;
+    // Only for validating persisted v2 snapshots; do not use for new writes.
+    std::uint64_t computeLegacyStateDigestV2() const;
 
     // Differential verification
     bool verifyAgainstReference(std::string& error) const;
