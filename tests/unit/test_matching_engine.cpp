@@ -249,6 +249,64 @@ void testDepthTotalsBeyondSingleLevelRange() {
            client.totalAskQuantity() == expected);
 }
 
+void testRejectedReplacePreservesReferenceState() {
+    using namespace lockstep;
+    unsigned consistent = 0;
+    for (unsigned defect = 0; defect < 4; ++defect) {
+        auto config = makeTestConfig();
+        config.instruments.front().tickSize = 2;
+        MatchingEngine engine(config);
+        Order order;
+        order.clientId = 1;
+        order.orderId = 1;
+        order.instrumentId = 1;
+        order.price = 150;
+        order.quantity = 100;
+        assert(engine.newOrder(order).success);
+        Price price = 150;
+        OrderId id = 2;
+        Quantity quantity = 100;
+        if (defect == 0)
+            price = 202;
+        if (defect == 1)
+            price = 151;
+        if (defect == 2)
+            id = INVALID_ORDER_ID;
+        if (defect == 3) {
+            order.orderId = 3;
+            order.price = 152;
+            order.quantity = std::numeric_limits<Quantity>::max();
+            assert(engine.newOrder(order).success);
+            price = 152;
+            quantity = 1;
+        }
+        std::string error;
+        assert(engine.verifyAgainstReference(error));
+        const auto result = engine.replaceOrder(1, 1, id, 1, price, quantity);
+        assert(!result.success);
+        const auto original = engine.getBook(1)->findOrder(1, 1);
+        assert(original && original->get().price == 150 && original->get().quantity == 100);
+        if (engine.verifyAgainstReference(error))
+            ++consistent;
+    }
+    std::cout << "Rejected replace reference parity: " << consistent << "/4" << std::endl;
+    assert(consistent == 4);
+
+    MatchingEngine engine(makeTestConfig());
+    Order order;
+    order.clientId = 1;
+    order.orderId = 1;
+    order.instrumentId = 1;
+    order.price = 150;
+    order.quantity = 100;
+    assert(engine.newOrder(order).success);
+    assert(engine.replaceOrder(1, 1, 2, 1, 151, 80).success);
+    std::string error;
+    assert(engine.verifyAgainstReference(error));
+    assert(engine.cancelOrder(1, 2, 1).success);
+    assert(engine.verifyAgainstReference(error));
+}
+
 }  // namespace
 
 int runMatchingEngineTests() {
@@ -261,5 +319,6 @@ int runMatchingEngineTests() {
     testAmbiguousInstrumentlessCancel();
     testReservedInstrumentId();
     testDepthTotalsBeyondSingleLevelRange();
+    testRejectedReplacePreservesReferenceState();
     return 0;
 }

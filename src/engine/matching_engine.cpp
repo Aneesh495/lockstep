@@ -157,7 +157,9 @@ MatchingEngine::Result MatchingEngine::replaceOrder(ClientId clientId, OrderId o
         result.eventSeq = nextEventSeq();
     }
 
-    if (config_.useReferenceBook) {
+    // The reference book models accepted matching operations, not the
+    // optimized book's configured admission limits (such as the price grid).
+    if (result.success && config_.useReferenceBook) {
         auto refIt = refBooks_.find(instrumentId);
         if (refIt != refBooks_.end()) {
             refIt->second->replaceOrder(clientId, oldOrderId, newOrderId, newPrice, newQuantity);
