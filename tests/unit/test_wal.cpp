@@ -13,6 +13,7 @@
         }                                                                                       \
     } while (0)
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 
 namespace {
@@ -193,6 +194,66 @@ void testThrowingInterruptionClosesWriter() {
     std::filesystem::remove(path);
 }
 
+void testReopenedWriterRejectsUnvalidatedTail() {
+    const std::string path = "/tmp/lockstep_reopen_tail.wal";
+    std::filesystem::remove(path);
+    std::uint64_t validPrefix = 0;
+    lockstep::CancelOrderPayload command{};
+    {
+        lockstep::WalWriter writer(path);
+        TEST_ASSERT(writer.appendCancelOrder(1, 10, command));
+        TEST_ASSERT(writer.sync());
+        validPrefix = writer.position();
+        writer.setInterruptionHook([] {});
+        TEST_ASSERT(!writer.appendCancelOrder(2, 20, command));
+    }
+    const auto tornSize = std::filesystem::file_size(path);
+    TEST_ASSERT(tornSize > validPrefix);
+    {
+        lockstep::WalWriter reopened(path);
+        TEST_ASSERT(!reopened.isOpen());
+        TEST_ASSERT(!reopened.appendCancelOrder(3, 30, command));
+        TEST_ASSERT(std::filesystem::file_size(path) == tornSize);
+    }
+    // Recovery, not writer construction, decides whether a tail may be
+    // truncated. After an explicit validated-prefix repair, append works.
+    std::filesystem::resize_file(path, validPrefix);
+    {
+        lockstep::WalWriter repaired(path);
+        TEST_ASSERT(repaired.isOpen());
+        TEST_ASSERT(repaired.position() == validPrefix);
+        TEST_ASSERT(repaired.appendCancelOrder(2, 20, command));
+        TEST_ASSERT(repaired.sync());
+    }
+    {
+        lockstep::WalReader reader(path);
+        lockstep::WalRecord record;
+        TEST_ASSERT(reader.readRecord(record) == lockstep::WalStatus::Ok);
+        TEST_ASSERT(record.commandSeq == 1);
+        TEST_ASSERT(reader.readRecord(record) == lockstep::WalStatus::Ok);
+        TEST_ASSERT(record.commandSeq == 2);
+        TEST_ASSERT(reader.readRecord(record) == lockstep::WalStatus::CleanEof);
+    }
+    // A complete, corrupted record is never a repairable incomplete tail.
+    {
+        std::fstream stream(path, std::ios::in | std::ios::out | std::ios::binary);
+        stream.seekg(static_cast<std::streamoff>(validPrefix - 1));
+        char value = 0;
+        stream.read(&value, 1);
+        stream.seekp(static_cast<std::streamoff>(validPrefix - 1));
+        value = static_cast<char>(static_cast<unsigned char>(value) ^ 1U);
+        stream.write(&value, 1);
+    }
+    const auto corruptSize = std::filesystem::file_size(path);
+    {
+        lockstep::WalWriter corrupt(path);
+        TEST_ASSERT(!corrupt.isOpen());
+        TEST_ASSERT(!corrupt.appendCancelOrder(3, 30, command));
+        TEST_ASSERT(std::filesystem::file_size(path) == corruptSize);
+    }
+    std::filesystem::remove(path);
+}
+
 void testWriterRejectsUnreadableRecordShapes() {
     std::string path = "/tmp/lockstep_invalid_wal_shape.wal";
     std::filesystem::remove(path);
@@ -290,6 +351,7 @@ int runWalTests() {
     testRejectedNullPayloadDoesNotAppend();
     testReturningInterruptionClosesWriter();
     testThrowingInterruptionClosesWriter();
+    testReopenedWriterRejectsUnvalidatedTail();
     testWriterRejectsUnreadableRecordShapes();
     testDurableBatchSyncAndPreflight();
     return 0;
