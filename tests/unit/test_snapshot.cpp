@@ -108,7 +108,6 @@ void testSnapshotReconstructsPerInstrumentExposure() {
     std::filesystem::remove(path);
 }
 
-
 void testInstrumentBoundDigest() {
     using namespace lockstep;
     MatchingEngine::Config cfg;

@@ -538,8 +538,12 @@ bool SnapshotReader::read(MatchingEngine& destination, RiskEngine& destinationRi
         error_ = "Trailing snapshot bytes";
         return false;
     }
-    const auto actualEngineDigest = header_.version == LEGACY_SNAP_VERSION
-        ? engine.computeLegacyStateDigestV2() : engine.computeStateDigest();
+    std::uint64_t actualEngineDigest;
+    if (header_.version == LEGACY_SNAP_VERSION) {
+        actualEngineDigest = engine.computeLegacyStateDigestV2();
+    } else {
+        actualEngineDigest = engine.computeStateDigest();
+    }
     if (actualEngineDigest != storedEngineDigest) {
         error_ = "Snapshot engine state digest mismatch";
         return false;

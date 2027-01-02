@@ -1,7 +1,7 @@
 #include "lockstep/engine/matching_engine.hpp"
-#include "lockstep/common/stable_digest.hpp"
 #include <algorithm>
 #include <stdexcept>
+#include "lockstep/common/stable_digest.hpp"
 
 namespace lockstep {
 
@@ -230,7 +230,6 @@ std::uint64_t MatchingEngine::computeLegacyStateDigestV2() const {
 
     return digest;
 }
-
 
 std::uint64_t MatchingEngine::computeStateDigest() const {
     // A canonical sequence of instrument/config/book records prevents the
