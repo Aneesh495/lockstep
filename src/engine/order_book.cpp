@@ -638,39 +638,81 @@ bool OrderBook::wouldSelfTrade(const Order& aggressor, const Order& passive) con
 }
 
 bool OrderBook::checkInvariants(std::string& error) const {
-    // Check book is not crossed
-    if (bestBidOffset_ != INVALID_PRICE_OFFSET && bestAskOffset_ != INVALID_PRICE_OFFSET) {
-        Price bid = offsetToPrice(bestBidOffset_);
-        Price ask = offsetToPrice(bestAskOffset_);
-        if (bid >= ask) {
-            error =
-                "Book is crossed: bid=" + std::to_string(bid) + " >= ask=" + std::to_string(ask);
-            return false;
-        }
-    }
-
-    // Check order count matches pool size
+    // Diagnostic path only: independently reconcile queues, occupancy and
+    // index membership. A visited bitmap bounds traversal even on a cycle.
+    std::vector<bool> visited(orderPool_.capacity(), false);
     std::uint32_t liveOrders = 0;
-    orderPool_.forEach([&](SlotIndex, const Order& order) {
-        if (order.isActive()) {
-            ++liveOrders;
-        }
-    });
-
-    // Check each order exists in index
-    std::uint32_t indexedOrders = 0;
-    orderIndex_.forEach([&](const OrderKey&, SlotIndex slot) {
-        if (orderPool_.isAllocated(slot)) {
-            ++indexedOrders;
-        }
-    });
-
-    if (liveOrders != indexedOrders) {
-        error = "Order count mismatch: live=" + std::to_string(liveOrders) +
-                " indexed=" + std::to_string(indexedOrders);
+    auto fail = [&](const char* message) {
+        error = message;
         return false;
-    }
+    };
+    auto checkSide = [&](Side side, const std::vector<PriceLevel>& levels,
+                         const std::vector<std::uint64_t>& occupancy, PriceOffset best) {
+        PriceOffset expectedBest = INVALID_PRICE_OFFSET;
+        for (PriceOffset offset = 0; offset < numPriceLevels_; ++offset) {
+            const auto& level = levels[offset];
+            const bool occupied = (occupancy[offset / 64] & (1ULL << (offset % 64))) != 0;
+            if (occupied != (level.head != INVALID_SLOT))
+                return fail("Price level occupancy mismatch");
+            if (occupied && (side == Side::Buy || expectedBest == INVALID_PRICE_OFFSET))
+                expectedBest = offset;
+            SlotIndex slot = level.head;
+            SlotIndex previous = INVALID_SLOT;
+            std::uint32_t count = 0;
+            std::uint64_t quantity = 0;
+            while (slot != INVALID_SLOT) {
+                if (!orderPool_.isAllocated(slot) || visited[slot])
+                    return fail("Invalid or repeated queue slot");
+                visited[slot] = true;
+                const auto& order = orderPool_[slot];
+                if (order.prev != previous || order.side != side ||
+                    order.priceLevelOffset != offset || order.price != offsetToPrice(offset))
+                    return fail("Order queue linkage or price mismatch");
+                if (!order.isActive() || order.tif != TimeInForce::GTC ||
+                    order.executedQuantity >= order.quantity)
+                    return fail("Invalid resting order state");
+                const auto indexed = orderIndex_.find({order.clientId, order.orderId});
+                if (!indexed || *indexed != slot)
+                    return fail("Order identity and index mismatch");
+                ++count;
+                quantity += order.remainingQuantity();
+                previous = slot;
+                slot = order.next;
+            }
+            if (level.tail != previous || level.orderCount != count ||
+                level.totalQuantity != quantity)
+                return fail("Price level tail, count or quantity mismatch");
+            liveOrders += count;
+        }
+        if (expectedBest != best)
+            return fail("Best price offset mismatch");
+        const auto trailing = numPriceLevels_ % 64;
+        if (trailing != 0 && (occupancy.back() >> trailing) != 0)
+            return fail("Occupancy bits outside legal price levels");
+        return true;
+    };
 
+    if (!checkSide(Side::Buy, bidLevels_, bidOccupancy_, bestBidOffset_) ||
+        !checkSide(Side::Sell, askLevels_, askOccupancy_, bestAskOffset_))
+        return false;
+    if (bestBidOffset_ != INVALID_PRICE_OFFSET && bestAskOffset_ != INVALID_PRICE_OFFSET &&
+        bestBidOffset_ >= bestAskOffset_)
+        return fail("Book is crossed");
+
+    bool validIndex = true;
+    std::uint32_t indexedOrders = 0;
+    orderIndex_.forEach([&](const OrderKey& key, SlotIndex slot) {
+        if (!orderPool_.isAllocated(slot) || !visited[slot]) {
+            validIndex = false;
+            return;
+        }
+        const auto& order = orderPool_[slot];
+        if (!(key == OrderKey{order.clientId, order.orderId}))
+            validIndex = false;
+        ++indexedOrders;
+    });
+    if (!validIndex || indexedOrders != liveOrders || liveOrders != orderPool_.size())
+        return fail("Order pool, queue and index membership mismatch");
     return true;
 }
 

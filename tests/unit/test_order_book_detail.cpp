@@ -140,6 +140,72 @@ void testPriority() {
     std::cout << "  [PASS] Priority ordering\n";
 }
 
+void testInvariantCheckRejectsCorruptRestingOrders() {
+    using namespace lockstep;
+    unsigned rejected = 0;
+    for (unsigned defect = 0; defect < 8; ++defect) {
+        OrderBook book(makeTestConfig());
+        Order order;
+        order.clientId = 1;
+        order.orderId = 1;
+        order.instrumentId = 1;
+        order.price = 150;
+        order.quantity = 100;
+        assert(book.newOrder(order).success);
+        order.orderId = 2;
+        assert(book.newOrder(order).success);
+        std::string error;
+        assert(book.checkInvariants(error));
+        auto& first = book.findOrder(1, 1)->get();
+        switch (defect) {
+            case 0:
+                first.quantity = 99;
+                break;
+            case 1:
+                first.executedQuantity = 101;
+                break;
+            case 2:
+                first.side = Side::Sell;
+                break;
+            case 3:
+                first.price = 151;
+                break;
+            case 4:
+                first.orderId = 9;
+                break;
+            case 5:
+                first.next = INVALID_SLOT;
+                break;
+            case 6:
+                first.next = book.getBidLevel(50).head;
+                break;
+            case 7:
+                first.next = book.pool().capacity();
+                break;
+        }
+        error.clear();
+        if (!book.checkInvariants(error) && !error.empty())
+            ++rejected;
+    }
+    std::cout << "Corrupt resting states rejected: " << rejected << "/8" << std::endl;
+    assert(rejected == 8);
+
+    OrderBook book(makeTestConfig());
+    Order order;
+    order.clientId = 1;
+    order.orderId = 1;
+    order.instrumentId = 1;
+    order.price = 150;
+    order.quantity = 100;
+    std::string error;
+    assert(book.checkInvariants(error));
+    assert(book.newOrder(order).success);
+    assert(book.replaceOrder(1, 1, 2, 151, 80).success);
+    assert(book.checkInvariants(error));
+    assert(book.cancelOrder(1, 2).success);
+    assert(book.checkInvariants(error));
+}
+
 }  // namespace
 
 int runOrderBookDetailTests() {
@@ -147,5 +213,6 @@ int runOrderBookDetailTests() {
     testIOC();
     testFOK();
     testPriority();
+    testInvariantCheckRejectsCorruptRestingOrders();
     return 0;
 }
