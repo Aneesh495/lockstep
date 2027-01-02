@@ -1,6 +1,7 @@
 #include <cassert>
 #include <iostream>
 #include <utility>
+#include <stdexcept>
 #include "lockstep/engine/matching_engine.hpp"
 
 namespace {
@@ -176,6 +177,33 @@ void testAmbiguousInstrumentlessCancel() {
     std::cout << "  [PASS] Ambiguous instrumentless cancellation is atomic\n";
 }
 
+void testReservedInstrumentId() {
+    auto config = makeTestConfig();
+    config.instruments.front().id = lockstep::INVALID_INSTRUMENT_ID;
+    bool rejected = false;
+    try {
+        lockstep::MatchingEngine engine(config);
+    } catch (const std::invalid_argument&) {
+        rejected = true;
+    }
+    assert(rejected);
+
+    // The immediately preceding real identifier is still valid, including
+    // the legacy instrumentless cancellation path.
+    config.instruments.front().id = lockstep::INVALID_INSTRUMENT_ID - 1;
+    lockstep::MatchingEngine engine(config);
+    lockstep::Order order;
+    order.clientId = 1;
+    order.orderId = 42;
+    order.instrumentId = config.instruments.front().id;
+    order.side = lockstep::Side::Buy;
+    order.price = 150;
+    order.quantity = 20;
+    assert(engine.newOrder(order).success);
+    assert(engine.cancelOrder(1, 42).success);
+    assert(engine.totalOrderCount() == 0);
+}
+
 }  // namespace
 
 int runMatchingEngineTests() {
@@ -186,5 +214,6 @@ int runMatchingEngineTests() {
     testInvariants();
     testKillSwitch();
     testAmbiguousInstrumentlessCancel();
+    testReservedInstrumentId();
     return 0;
 }
