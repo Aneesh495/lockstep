@@ -229,10 +229,13 @@ void testDepthTotalsBeyondSingleLevelRange() {
     ClientBook client(1);
     client.installSnapshot({{120, q}, {121, q}}, {{180, q}, {181, q}}, 4, 0);
     const auto* book = engine.getBook(1);
-    std::cout << "Depth totals: expected " << expected << ", optimized "
-              << book->totalBidQuantity() << "/" << book->totalAskQuantity() << ", reference "
-              << reference.totalBidQuantity() << "/" << reference.totalAskQuantity() << ", client "
-              << client.totalBidQuantity() << "/" << client.totalAskQuantity() << std::endl;
+    std::cout << "Expected depth: " << expected << std::endl;
+    std::cout << "Optimized bid: " << book->totalBidQuantity() << std::endl;
+    std::cout << "Optimized ask: " << book->totalAskQuantity() << std::endl;
+    std::cout << "Reference bid: " << reference.totalBidQuantity() << std::endl;
+    std::cout << "Reference ask: " << reference.totalAskQuantity() << std::endl;
+    std::cout << "Client bid: " << client.totalBidQuantity() << std::endl;
+    std::cout << "Client ask: " << client.totalAskQuantity() << std::endl;
     assert(book->bidQuantity(120) == q && book->askQuantity(180) == q);
     assert(book->totalBidQuantity() == expected && book->totalAskQuantity() == expected);
     assert(reference.totalBidQuantity() == expected && reference.totalAskQuantity() == expected);
