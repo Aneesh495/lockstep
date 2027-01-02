@@ -10,9 +10,8 @@
         }                                                                                       \
     } while (0)
 #include <filesystem>
-#include <iostream>
 #include <fstream>
-#include <iomanip>
+#include <iostream>
 
 namespace {
 
@@ -114,36 +113,92 @@ void testInstrumentBoundDigest() {
     using namespace lockstep;
     MatchingEngine::Config cfg;
     InstrumentConfig a;
-    a.id=1; a.minPrice=100; a.maxPrice=200; a.tickSize=1;
-    a.maxOrdersPerLevel=10; a.maxPriceLevels=101;
-    InstrumentConfig b=a; b.id=2;
-    cfg.instruments={a,b};
+    a.id = 1;
+    a.minPrice = 100;
+    a.maxPrice = 200;
+    a.tickSize = 1;
+    a.maxOrdersPerLevel = 10;
+    a.maxPriceLevels = 101;
+    InstrumentConfig b = a;
+    b.id = 2;
+    cfg.instruments = {a, b};
     MatchingEngine left(cfg), right(cfg);
     RiskEngine risk;
     RiskLimits limits;
-    limits.clientId=1; limits.maxPosition=100; limits.maxOpenQuantity=150;
-    risk.setClientLimits(1,limits);
-    Order o; o.clientId=1; o.orderId=7; o.instrumentId=1;
-    o.side=Side::Buy; o.price=150; o.quantity=12;
+    limits.clientId = 1;
+    limits.maxPosition = 100;
+    limits.maxOpenQuantity = 150;
+    risk.setClientLimits(1, limits);
+    Order o;
+    o.clientId = 1;
+    o.orderId = 7;
+    o.instrumentId = 1;
+    o.side = Side::Buy;
+    o.price = 150;
+    o.quantity = 12;
     TEST_ASSERT(left.newOrder(o).success);
-    risk.reserveOrder(1,1,Side::Buy,150,12);
-    o.instrumentId=2;
+    risk.reserveOrder(1, 1, Side::Buy, 150, 12);
+    o.instrumentId = 2;
     TEST_ASSERT(right.newOrder(o).success);
-    TEST_ASSERT(left.currentCommandSeq()==right.currentCommandSeq());
-    TEST_ASSERT(left.currentEventSeq()==right.currentEventSeq());
-    const std::string path="/tmp/lockstep_instrument_digest_v2.snap";
+    TEST_ASSERT(left.currentCommandSeq() == right.currentCommandSeq());
+    TEST_ASSERT(left.currentEventSeq() == right.currentEventSeq());
+    TEST_ASSERT(left.computeLegacyStateDigestV2() == right.computeLegacyStateDigestV2());
+    TEST_ASSERT(left.computeStateDigest() != right.computeStateDigest());
+
+    MatchingEngine::Config reverse = cfg;
+    reverse.instruments = {b, a};
+    MatchingEngine reordered(reverse);
+    o.instrumentId = 1;
+    TEST_ASSERT(reordered.newOrder(o).success);
+    TEST_ASSERT(reordered.computeStateDigest() == left.computeStateDigest());
+
+    // Exact 404 bytes from the old v2 executable, before the digest
+    // correction. Frozen from the native regression fixture, including CRC.
+    const std::string legacy =
+        "534e41500200000000000000000000000000000000000002000000000000000100000000"
+        "000000010000000200000001000000010000000000000000000000000000000000000000"
+        "00000001000000000000006400000000000000c800000000000000010000000a00000065"
+        "0000000000000001ffffffff00000002000000000000006400000000000000c800000000"
+        "000000010000000a000000650000000000000001ffffffff000000010000000100000000"
+        "00000007000001000000000000000000000000960000000c000000000000000000000000"
+        "00000000000000010000000000000000000000000000000000000001000000010000000c"
+        "000000000000000000000708000000000000000000000000000000000000000000000000"
+        "0000000000000000000000000000000000000000000000000000000000000000ffffffff"
+        "000003e80000009600000000000000000000000000000000000000000000000000000000"
+        "000000000000000000000064000000000000000000000000e213ca5d5050ee7685f9ff16"
+        "2ffe04668d2967fe";
+    const std::string path = "/tmp/lockstep_instrument_digest.snap";
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        for (std::size_t i = 0; i < legacy.size(); i += 2) {
+            const auto byte = std::stoul(legacy.substr(i, 2), nullptr, 16);
+            out.put(static_cast<char>(byte));
+        }
+        TEST_ASSERT(out.good());
+    }
+    MatchingEngine restored(cfg);
+    RiskEngine restoredRisk;
+    SnapshotReader reader(path);
+    TEST_ASSERT(reader.read(restored, restoredRisk));
+    TEST_ASSERT(restored.computeLegacyStateDigestV2() == 16290586779257466486ULL);
+    TEST_ASSERT(restored.computeStateDigest() == left.computeStateDigest());
+    TEST_ASSERT(restored.getBook(1)->orderCount() == 1);
+    TEST_ASSERT(restored.getBook(2)->orderCount() == 0);
+    TEST_ASSERT(restoredRisk.computeDigest() == risk.computeDigest());
+
     SnapshotWriter writer(path);
-    TEST_ASSERT(writer.write(left,risk));
-    // Capture a real old-format fixture from the old executable before the
-    // digest assertion, not from a new writer pretending to be legacy.
-    std::ifstream input(path,std::ios::binary);
-    TEST_ASSERT(input.good());
-    std::cout << "SNAPSHOT_FIXTURE_HEX=" << std::hex << std::setfill('0');
-    for (char c; input.get(c);) std::cout << std::setw(2) << static_cast<unsigned>(static_cast<unsigned char>(c));
-    std::cout << std::dec << std::endl;
+    TEST_ASSERT(writer.write(restored, restoredRisk));
+    {
+        std::ifstream input(path, std::ios::binary);
+        input.seekg(4);
+        TEST_ASSERT(input.get() == 3);
+    }
+    MatchingEngine modern(reverse);
+    RiskEngine modernRisk;
+    SnapshotReader modernReader(path);
+    TEST_ASSERT(modernReader.read(modern, modernRisk));
+    TEST_ASSERT(modern.computeStateDigest() == left.computeStateDigest());
     std::filesystem::remove(path);
-    std::cout << "Cross-instrument digests " << left.computeStateDigest() << " " << right.computeStateDigest() << std::endl;
-    TEST_ASSERT(left.computeStateDigest()!=right.computeStateDigest());
 }
 
 }  // namespace
