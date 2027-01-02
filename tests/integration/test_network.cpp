@@ -681,6 +681,65 @@ void testRealTCPFrameChecksum() {
     TEST_ASSERT(responseChecksum && corruptAccepted == 0 && disconnected == 3);
 }
 
+void testFeedArbiterOverflowRecovery() {
+    const std::vector<uint8_t> packet = {static_cast<uint8_t>(MessageType::Trade), 0, 1, 0};
+    const auto send = [&](FeedArbiter& arbiter, uint64_t seq, char feed = 'A') {
+        arbiter.onPacket(feed, 1, seq, seq, 1, packet.data(), packet.size());
+    };
+    const auto drain = [](FeedArbiter& arbiter) {
+        std::vector<uint64_t> sequences;
+        while (auto event = arbiter.nextEvent())
+            sequences.push_back(event->eventSeq);
+        return sequences;
+    };
+
+    // A full ready queue drops the next contiguous event. The second feed can recover it.
+    FeedArbiter contiguous(2);
+    contiguous.setExpectedSeq(1);
+    send(contiguous, 1);
+    send(contiguous, 2);
+    send(contiguous, 3);
+    const bool droppedInterval = contiguous.hasGap() && contiguous.gapStart() == 3 &&
+                                 contiguous.gapEnd() == 4;
+    TEST_ASSERT(drain(contiguous) == std::vector<uint64_t>({1, 2}));
+    send(contiguous, 3, 'B');
+    const bool retransmission = contiguous.state() == FeedArbiter::State::Healthy &&
+                                drain(contiguous) == std::vector<uint64_t>({3});
+
+    // Repairing an earlier gap cannot forget a higher discarded sequence.
+    FeedArbiter separated(3);
+    separated.setExpectedSeq(1);
+    send(separated, 2);
+    send(separated, 5);
+    send(separated, 1);
+    TEST_ASSERT(drain(separated) == std::vector<uint64_t>({1, 2}));
+    const bool stillMissing = separated.hasGap() && separated.gapStart() == 3 &&
+                              separated.gapEnd() == 6;
+    separated.applySnapshot(4);
+    const bool partialSnapshot = separated.hasGap() && separated.gapStart() == 5 &&
+                                 separated.gapEnd() == 6;
+    send(separated, 5, 'B');
+    const bool repaired = separated.state() == FeedArbiter::State::Healthy &&
+                          drain(separated) == std::vector<uint64_t>({5});
+
+    // A complete snapshot covers dropped events; a new session discards their high-water mark.
+    FeedArbiter snapshot(2);
+    snapshot.setExpectedSeq(1);
+    send(snapshot, 4);
+    snapshot.applySnapshot(4);
+    const bool covered = snapshot.state() == FeedArbiter::State::Healthy &&
+                         snapshot.nextExpectedSeq() == 5;
+    send(snapshot, 9);
+    snapshot.applySnapshot(0, 2);
+    const bool newSession = snapshot.state() == FeedArbiter::State::Healthy &&
+                            snapshot.nextExpectedSeq() == 1;
+    std::cout << "    Overflow controls: " << droppedInterval << " " << retransmission << " "
+              << stillMissing << " " << partialSnapshot << " " << repaired << " "
+              << covered << " " << newSession << std::endl;
+    TEST_ASSERT(droppedInterval && retransmission && stillMissing && partialSnapshot && repaired &&
+                covered && newSession);
+}
+
 int runNetworkTests() {
     std::cout << "Running network integration tests...\n";
 
@@ -692,6 +751,7 @@ int runNetworkTests() {
     testFeedArbiterRedundantRecovery();
     testFeedArbiterSnapshotRecovery();
     testFeedArbiterSessionChange();
+    testFeedArbiterOverflowRecovery();
     testTcpGatewayCreation();
     testTcpResponseBurst();
     testTcpShortWriteCursor();
