@@ -106,8 +106,6 @@ void testKillSwitch() {
     auto config = makeTestConfig();
     lockstep::MatchingEngine engine(config);
 
-    engine.setKillSwitch(true);
-
     lockstep::Order order;
     order.clientId = 1;
     order.orderId = 1;
@@ -116,9 +114,25 @@ void testKillSwitch() {
     order.price = 150;
     order.quantity = 100;
 
+    assert(engine.newOrder(order).success);
+    engine.setKillSwitch(true);
+    order.orderId = 2;
     auto result = engine.newOrder(order);
     assert(!result.success);
     assert(result.reason == lockstep::RejectionReason::KillSwitchActive);
+    auto replace = engine.replaceOrder(1, 1, 2, 1, 151, 200);
+    assert(!replace.success);
+    assert(replace.reason == lockstep::RejectionReason::KillSwitchActive);
+    const auto original = engine.getBook(1)->findOrder(1, 1);
+    assert(original && original->get().price == 150 && original->get().quantity == 100);
+    assert(!engine.getBook(1)->findOrder(1, 2));
+    assert(engine.cancelOrder(1, 1, 1).success);
+    assert(engine.totalOrderCount() == 0);
+    engine.setKillSwitch(false);
+    assert(engine.newOrder(order).success);
+    assert(engine.replaceOrder(1, 2, 3, 1, 151, 200).success);
+    std::string error;
+    assert(engine.verifyAgainstReference(error));
 
     std::cout << "  [PASS] Matching engine kill switch\n";
 }
