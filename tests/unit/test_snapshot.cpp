@@ -11,6 +11,8 @@
     } while (0)
 #include <filesystem>
 #include <iostream>
+#include <fstream>
+#include <iomanip>
 
 namespace {
 
@@ -107,11 +109,49 @@ void testSnapshotReconstructsPerInstrumentExposure() {
     std::filesystem::remove(path);
 }
 
+
+void testInstrumentBoundDigest() {
+    using namespace lockstep;
+    MatchingEngine::Config cfg;
+    InstrumentConfig a;
+    a.id=1; a.minPrice=100; a.maxPrice=200; a.tickSize=1;
+    a.maxOrdersPerLevel=10; a.maxPriceLevels=101;
+    InstrumentConfig b=a; b.id=2;
+    cfg.instruments={a,b};
+    MatchingEngine left(cfg), right(cfg);
+    RiskEngine risk;
+    RiskLimits limits;
+    limits.clientId=1; limits.maxPosition=100; limits.maxOpenQuantity=150;
+    risk.setClientLimits(1,limits);
+    Order o; o.clientId=1; o.orderId=7; o.instrumentId=1;
+    o.side=Side::Buy; o.price=150; o.quantity=12;
+    TEST_ASSERT(left.newOrder(o).success);
+    risk.reserveOrder(1,1,Side::Buy,150,12);
+    o.instrumentId=2;
+    TEST_ASSERT(right.newOrder(o).success);
+    TEST_ASSERT(left.currentCommandSeq()==right.currentCommandSeq());
+    TEST_ASSERT(left.currentEventSeq()==right.currentEventSeq());
+    const std::string path="/tmp/lockstep_instrument_digest_v2.snap";
+    SnapshotWriter writer(path);
+    TEST_ASSERT(writer.write(left,risk));
+    // Capture a real old-format fixture from the old executable before the
+    // digest assertion, not from a new writer pretending to be legacy.
+    std::ifstream input(path,std::ios::binary);
+    TEST_ASSERT(input.good());
+    std::cout << "SNAPSHOT_FIXTURE_HEX=" << std::hex << std::setfill('0');
+    for (char c; input.get(c);) std::cout << std::setw(2) << static_cast<unsigned>(static_cast<unsigned char>(c));
+    std::cout << std::dec << std::endl;
+    std::filesystem::remove(path);
+    std::cout << "Cross-instrument digests " << left.computeStateDigest() << " " << right.computeStateDigest() << std::endl;
+    TEST_ASSERT(left.computeStateDigest()!=right.computeStateDigest());
+}
+
 }  // namespace
 
 int runSnapshotTests() {
     testSnapshotEmptyEngine();
     testSnapshotNonExistentFile();
     testSnapshotReconstructsPerInstrumentExposure();
+    testInstrumentBoundDigest();
     return 0;
 }
