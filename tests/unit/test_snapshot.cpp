@@ -193,7 +193,7 @@ void testInstrumentBoundDigest() {
     {
         std::ifstream input(path, std::ios::binary);
         input.seekg(4);
-        TEST_ASSERT(input.get() == 3);
+        TEST_ASSERT(input.get() == 4);
     }
     MatchingEngine modern(reverse);
     RiskEngine modernRisk;
@@ -243,9 +243,11 @@ void testSnapshotBindsPersistedOrderMetadata() {
     constexpr std::size_t orderOffset = 72 + 48;
     // These fields are serialized authoritative metadata, not pool links.
     // Recompute the outer file CRC to isolate the independent state digest.
-    for (const auto field : {std::size_t(40), std::size_t(48), std::size_t(56), std::size_t(64)}) {
+    constexpr std::size_t fields[] = {8, orderOffset + 40, orderOffset + 48,
+                                      orderOffset + 56, orderOffset + 64};
+    for (const auto field : fields) {
         auto changed = original;
-        changed[orderOffset + field + 7] ^= 1;
+        changed[field + 7] ^= 1;
         const auto crc = Crc32C::compute(changed.data(), changed.size() - 4);
         ByteWriter footer(changed.data() + changed.size() - 4, 4);
         footer.writeU32(crc);
@@ -259,12 +261,32 @@ void testSnapshotBindsPersistedOrderMetadata() {
         RiskEngine restoredRisk;
         SnapshotReader reader(path);
         const auto accepted = reader.read(restored, restoredRisk);
-        std::cout << "Resting order metadata field " << field << " accepted: " << accepted
+        std::cout << "Persisted engine metadata offset " << field << " accepted: " << accepted
                   << std::endl;
         TEST_ASSERT(!accepted);
         TEST_ASSERT(restored.totalOrderCount() == 0);
         TEST_ASSERT(reader.error().find("digest mismatch") != std::string::npos);
     }
+    // The v4 byte layout is unchanged. Construct a v3-compatible record
+    // with its original matching digest and verify old-format read support.
+    auto legacyV3 = original;
+    legacyV3[4] = 3;
+    ByteWriter oldFooter(legacyV3.data() + legacyV3.size() - 20, 20);
+    oldFooter.writeU64(engine.computeStateDigest());
+    oldFooter.writeU64(risk.computeDigest());
+    oldFooter.writeU32(Crc32C::compute(legacyV3.data(), legacyV3.size() - 4));
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(legacyV3.data()),
+                  static_cast<std::streamsize>(legacyV3.size()));
+        TEST_ASSERT(out.good());
+    }
+    MatchingEngine compatible(cfg);
+    RiskEngine compatibleRisk;
+    SnapshotReader oldReader(path);
+    TEST_ASSERT(oldReader.read(compatible, compatibleRisk));
+    TEST_ASSERT(compatible.computeSnapshotDigestV4() == engine.computeSnapshotDigestV4());
+    TEST_ASSERT(compatible.clock().now() == 100);
     std::filesystem::remove(path);
 }
 

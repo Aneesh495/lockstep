@@ -13,7 +13,8 @@ namespace lockstep {
 namespace {
 
 constexpr std::uint32_t SNAP_MAGIC = 0x534E4150;  // "SNAP"
-constexpr std::uint8_t SNAP_VERSION = 3;
+constexpr std::uint8_t SNAP_VERSION = 4;
+constexpr std::uint8_t PREVIOUS_SNAP_VERSION = 3;
 constexpr std::uint8_t LEGACY_SNAP_VERSION = 2;
 constexpr std::uint32_t MAX_SNAPSHOT_ELEMENTS = 1000000;
 
@@ -169,7 +170,7 @@ bool SnapshotWriter::write(const MatchingEngine& engine, const RiskEngine& risk)
     }
 
     // 5. Serialize State Digests and Footer
-    std::uint64_t engineDigest = engine.computeStateDigest();
+    std::uint64_t engineDigest = engine.computeSnapshotDigestV4();
     std::uint64_t riskDigest = risk.computeDigest();
     std::size_t footerOffset = buffer.size();
     buffer.resize(footerOffset + 8 + 8 + 4);
@@ -324,7 +325,8 @@ bool SnapshotReader::read(MatchingEngine& destination, RiskEngine& destinationRi
         return false;
     }
 
-    if (header_.version != SNAP_VERSION && header_.version != LEGACY_SNAP_VERSION) {
+    if (header_.version != SNAP_VERSION && header_.version != PREVIOUS_SNAP_VERSION &&
+        header_.version != LEGACY_SNAP_VERSION) {
         error_ = "Unsupported snapshot version";
         return false;
     }
@@ -541,8 +543,10 @@ bool SnapshotReader::read(MatchingEngine& destination, RiskEngine& destinationRi
     std::uint64_t actualEngineDigest;
     if (header_.version == LEGACY_SNAP_VERSION) {
         actualEngineDigest = engine.computeLegacyStateDigestV2();
-    } else {
+    } else if (header_.version == PREVIOUS_SNAP_VERSION) {
         actualEngineDigest = engine.computeStateDigest();
+    } else {
+        actualEngineDigest = engine.computeSnapshotDigestV4();
     }
     if (actualEngineDigest != storedEngineDigest) {
         error_ = "Snapshot engine state digest mismatch";

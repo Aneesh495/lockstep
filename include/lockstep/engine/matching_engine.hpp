@@ -75,8 +75,10 @@ class MatchingEngine {
     std::uint32_t totalOrderCount() const;
     std::uint64_t totalMatchCount() const { return totalMatches_; }
 
-    // State digest
+    // Matching-state diagnostic (also the legacy v3 snapshot digest).
     std::uint64_t computeStateDigest() const;
+    // Complete versioned durable engine image used in v4 snapshots.
+    std::uint64_t computeSnapshotDigestV4() const;
     // Only for validating persisted v2 snapshots; do not use for new writes.
     std::uint64_t computeLegacyStateDigestV2() const;
 

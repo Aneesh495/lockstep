@@ -261,6 +261,52 @@ std::uint64_t MatchingEngine::computeStateDigest() const {
     return digest.finalize();
 }
 
+std::uint64_t MatchingEngine::computeSnapshotDigestV4() const {
+    // This digest describes the durable engine image, including the virtual
+    // clock and each serialized order's original metadata. Internal pool
+    // indexes and list links are deliberately excluded because restore
+    // reconstructs them. The canonical traversal preserves price-time order.
+    auto configs = config_.instruments;
+    std::sort(configs.begin(), configs.end(),
+              [](const auto& a, const auto& b) { return a.id < b.id; });
+    StableDigest digest;
+    digest.update(static_cast<std::uint64_t>(4));
+    digest.update(static_cast<std::uint64_t>(configs.size()));
+    for (const auto& instr : configs) {
+        const auto& book = *books_.at(instr.id);
+        digest.update(static_cast<std::uint64_t>(instr.id));
+        digest.update(static_cast<std::uint64_t>(instr.minPrice));
+        digest.update(static_cast<std::uint64_t>(instr.maxPrice));
+        digest.update(static_cast<std::uint64_t>(instr.tickSize));
+        digest.update(static_cast<std::uint64_t>(instr.maxOrdersPerLevel));
+        digest.update(static_cast<std::uint64_t>(instr.maxPriceLevels));
+        digest.update(static_cast<std::uint64_t>(instr.maxQuantity));
+        digest.update(book.nextMatchId());
+        digest.update(static_cast<std::uint64_t>(book.orderCount()));
+        book.forEachOrderInPriceTimeOrder([&](const Order& order) {
+            digest.update(static_cast<std::uint64_t>(order.instrumentId));
+            digest.update(static_cast<std::uint64_t>(order.clientId));
+            digest.update(order.orderId);
+            digest.update(static_cast<std::uint64_t>(order.side));
+            digest.update(static_cast<std::uint64_t>(order.tif));
+            digest.update(static_cast<std::uint64_t>(order.status));
+            digest.update(static_cast<std::uint64_t>(order.price));
+            digest.update(static_cast<std::uint64_t>(order.quantity));
+            digest.update(static_cast<std::uint64_t>(order.executedQuantity));
+            digest.update(order.clientSeq);
+            digest.update(order.engineSeq);
+            digest.update(order.createTime);
+            digest.update(order.updateTime);
+        });
+    }
+    digest.update(clock_.now());
+    digest.update(commandSeq_);
+    digest.update(eventSeq_);
+    digest.update(totalMatches_);
+    digest.update(static_cast<std::uint8_t>(killSwitchActive_));
+    return digest.finalize();
+}
+
 bool MatchingEngine::verifyAgainstReference(std::string& error) const {
     if (!config_.useReferenceBook) {
         error = "Reference book disabled";
