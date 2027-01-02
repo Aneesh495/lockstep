@@ -1,5 +1,8 @@
 #include <cstdlib>
 #include "lockstep/persistence/snapshot.hpp"
+#include "lockstep/common/crc32c.hpp"
+#include "lockstep/common/endian.hpp"
+#include <iterator>
 
 #define TEST_ASSERT(cond)                                                                       \
     do {                                                                                        \
@@ -200,6 +203,69 @@ void testInstrumentBoundDigest() {
     std::filesystem::remove(path);
 }
 
+void testSnapshotBindsPersistedOrderMetadata() {
+    using namespace lockstep;
+    const std::string path = "/tmp/lockstep_order_metadata_digest.snap";
+    MatchingEngine::Config cfg;
+    InstrumentConfig instr;
+    instr.id = 1;
+    instr.minPrice = 100;
+    instr.maxPrice = 200;
+    instr.tickSize = 1;
+    instr.maxOrdersPerLevel = 10;
+    instr.maxPriceLevels = 101;
+    cfg.instruments = {instr};
+    MatchingEngine engine(cfg);
+    RiskEngine risk;
+    RiskLimits limits;
+    limits.clientId = 1;
+    limits.maxPosition = 100;
+    risk.setClientLimits(1, limits);
+    engine.clock().set(100);
+    Order order;
+    order.clientId = 1;
+    order.orderId = 7;
+    order.instrumentId = 1;
+    order.side = Side::Buy;
+    order.price = 150;
+    order.quantity = 12;
+    order.clientSeq = 77;
+    TEST_ASSERT(engine.newOrder(order).success);
+    risk.reserveOrder(1, 1, Side::Buy, 150, 12);
+    SnapshotWriter writer(path);
+    TEST_ASSERT(writer.write(engine, risk));
+    std::vector<std::uint8_t> original;
+    {
+        std::ifstream in(path, std::ios::binary);
+        original.assign(std::istreambuf_iterator<char>(in), {});
+    }
+    TEST_ASSERT(original.size() > 192);
+    constexpr std::size_t orderOffset = 72 + 48;
+    // These fields are serialized authoritative metadata, not pool links.
+    // Recompute the outer file CRC to isolate the independent state digest.
+    for (const auto field : {std::size_t(40), std::size_t(48), std::size_t(56), std::size_t(64)}) {
+        auto changed = original;
+        changed[orderOffset + field + 7] ^= 1;
+        const auto crc = Crc32C::compute(changed.data(), changed.size() - 4);
+        ByteWriter footer(changed.data() + changed.size() - 4, 4);
+        footer.writeU32(crc);
+        {
+            std::ofstream out(path, std::ios::binary | std::ios::trunc);
+            out.write(reinterpret_cast<const char*>(changed.data()), changed.size());
+            TEST_ASSERT(out.good());
+        }
+        MatchingEngine restored(cfg);
+        RiskEngine restoredRisk;
+        SnapshotReader reader(path);
+        const auto accepted = reader.read(restored, restoredRisk);
+        std::cout << "Resting order metadata field " << field << " accepted: " << accepted << std::endl;
+        TEST_ASSERT(!accepted);
+        TEST_ASSERT(restored.totalOrderCount() == 0);
+        TEST_ASSERT(reader.error().find("digest mismatch") != std::string::npos);
+    }
+    std::filesystem::remove(path);
+}
+
 }  // namespace
 
 int runSnapshotTests() {
@@ -207,5 +273,6 @@ int runSnapshotTests() {
     testSnapshotNonExistentFile();
     testSnapshotReconstructsPerInstrumentExposure();
     testInstrumentBoundDigest();
+    testSnapshotBindsPersistedOrderMetadata();
     return 0;
 }
