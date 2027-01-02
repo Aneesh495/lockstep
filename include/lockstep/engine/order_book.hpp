@@ -129,8 +129,8 @@ class OrderBook {
     const PriceLevel& getAskLevel(PriceOffset offset) const { return askLevels_[offset]; }
 
     // Total quantity at all bid/ask levels
-    Quantity totalBidQuantity() const;
-    Quantity totalAskQuantity() const;
+    std::uint64_t totalBidQuantity() const;
+    std::uint64_t totalAskQuantity() const;
 
     // State digest
     std::uint64_t computeDigest() const;

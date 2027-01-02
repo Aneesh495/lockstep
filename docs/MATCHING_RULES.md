@@ -126,3 +126,16 @@ When a new order has a duplicate order ID:
 When canceling an order that doesn't exist:
 - Reject with OrderNotFound
 - No state change
+
+## Aggregate depth width
+
+An individual price level holds at most the unsigned 32-bit quantity range.
+A sum over independent levels can exceed that range without any per-level
+overflow. The optimized book, reference book, and reconstructed client book
+therefore expose side-wide depth as an unsigned 64-bit sum, while preserving
+32-bit order quantities, price-level checks, and wire fields. The engine's
+configured order capacity bounds this total below the 64-bit limit. A native
+fixture places two maximum-quantity orders on separate prices on each side
+and compares all three books against the literal 8,589,934,590-lot sum, then
+cancels one level and checks the reduced total. This does not change the
+admission, matching, or persistence format.

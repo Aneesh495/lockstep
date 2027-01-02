@@ -108,16 +108,16 @@ class ClientBook {
         return (it != asks_.end()) ? it->second : 0;
     }
 
-    Quantity totalBidQuantity() const {
-        Quantity total = 0;
+    std::uint64_t totalBidQuantity() const {
+        std::uint64_t total = 0;
         for (const auto& [p, q] : bids_) {
             total += q;
         }
         return total;
     }
 
-    Quantity totalAskQuantity() const {
-        Quantity total = 0;
+    std::uint64_t totalAskQuantity() const {
+        std::uint64_t total = 0;
         for (const auto& [p, q] : asks_) {
             total += q;
         }
