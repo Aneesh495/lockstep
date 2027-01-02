@@ -1,7 +1,7 @@
 #include <cassert>
 #include <iostream>
-#include <utility>
 #include <stdexcept>
+#include <utility>
 #include "lockstep/engine/matching_engine.hpp"
 
 namespace {
