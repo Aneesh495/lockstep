@@ -140,7 +140,6 @@ void testPriority() {
     std::cout << "  [PASS] Priority ordering\n";
 }
 
-
 void testInvariantCheckRejectsCorruptRestingOrders() {
     using namespace lockstep;
     unsigned rejected = 0;
