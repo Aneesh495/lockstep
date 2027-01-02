@@ -59,6 +59,14 @@ command/event sequences, and client sequence high-water marks.
 
 Atomic write: temp file → fsync → rename → sync parent directory.
 
+Snapshot v4 uses a separate canonical engine-image digest over ordered instrument records,
+all serialized live-order fields (including client/engine sequences and timestamps),
+engine sequences, virtual clock, match counter and halt state. Internal pool links are
+rebuilt rather than hashed. The existing matching-state diagnostic remains unchanged;
+v2 and v3 snapshots are checked using their original digest schemes before restoration.
+Risk-state validation and the outer file CRC remain separate checks. These deterministic
+checksums detect inconsistent records, not adversarial authentication or cryptographic integrity.
+
 ## Dual-feed UDP and WAL together
 
 Production-shaped path:

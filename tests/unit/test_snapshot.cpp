@@ -1,4 +1,7 @@
 #include <cstdlib>
+#include <iterator>
+#include "lockstep/common/crc32c.hpp"
+#include "lockstep/common/endian.hpp"
 #include "lockstep/persistence/snapshot.hpp"
 
 #define TEST_ASSERT(cond)                                                                       \
@@ -190,13 +193,99 @@ void testInstrumentBoundDigest() {
     {
         std::ifstream input(path, std::ios::binary);
         input.seekg(4);
-        TEST_ASSERT(input.get() == 3);
+        TEST_ASSERT(input.get() == 4);
     }
     MatchingEngine modern(reverse);
     RiskEngine modernRisk;
     SnapshotReader modernReader(path);
     TEST_ASSERT(modernReader.read(modern, modernRisk));
     TEST_ASSERT(modern.computeStateDigest() == left.computeStateDigest());
+    std::filesystem::remove(path);
+}
+
+void testSnapshotBindsPersistedOrderMetadata() {
+    using namespace lockstep;
+    const std::string path = "/tmp/lockstep_order_metadata_digest.snap";
+    MatchingEngine::Config cfg;
+    InstrumentConfig instr;
+    instr.id = 1;
+    instr.minPrice = 100;
+    instr.maxPrice = 200;
+    instr.tickSize = 1;
+    instr.maxOrdersPerLevel = 10;
+    instr.maxPriceLevels = 101;
+    cfg.instruments = {instr};
+    MatchingEngine engine(cfg);
+    RiskEngine risk;
+    RiskLimits limits;
+    limits.clientId = 1;
+    limits.maxPosition = 100;
+    risk.setClientLimits(1, limits);
+    engine.clock().set(100);
+    Order order;
+    order.clientId = 1;
+    order.orderId = 7;
+    order.instrumentId = 1;
+    order.side = Side::Buy;
+    order.price = 150;
+    order.quantity = 12;
+    order.clientSeq = 77;
+    TEST_ASSERT(engine.newOrder(order).success);
+    risk.reserveOrder(1, 1, Side::Buy, 150, 12);
+    SnapshotWriter writer(path);
+    TEST_ASSERT(writer.write(engine, risk));
+    std::vector<std::uint8_t> original;
+    {
+        std::ifstream in(path, std::ios::binary);
+        original.assign(std::istreambuf_iterator<char>(in), {});
+    }
+    TEST_ASSERT(original.size() > 192);
+    // These fields are serialized authoritative metadata, not pool links.
+    // Recompute the outer file CRC to isolate the independent state digest.
+    // Header timestamp at 8; order record at 72 + 48 with sequence/time fields at 40..64.
+    constexpr std::size_t fields[] = {8, 160, 168, 176, 184};
+    for (const auto field : fields) {
+        auto changed = original;
+        changed[field + 7] ^= 1;
+        const auto crc = Crc32C::compute(changed.data(), changed.size() - 4);
+        ByteWriter footer(changed.data() + changed.size() - 4, 4);
+        footer.writeU32(crc);
+        {
+            std::ofstream out(path, std::ios::binary | std::ios::trunc);
+            out.write(reinterpret_cast<const char*>(changed.data()),
+                      static_cast<std::streamsize>(changed.size()));
+            TEST_ASSERT(out.good());
+        }
+        MatchingEngine restored(cfg);
+        RiskEngine restoredRisk;
+        SnapshotReader reader(path);
+        const auto accepted = reader.read(restored, restoredRisk);
+        std::cout << "Persisted engine metadata offset " << field << " accepted: " << accepted
+                  << std::endl;
+        TEST_ASSERT(!accepted);
+        TEST_ASSERT(restored.totalOrderCount() == 0);
+        TEST_ASSERT(reader.error().find("digest mismatch") != std::string::npos);
+    }
+    // The v4 byte layout is unchanged. Construct a v3-compatible record
+    // with its original matching digest and verify old-format read support.
+    auto legacyV3 = original;
+    legacyV3[4] = 3;
+    ByteWriter oldFooter(legacyV3.data() + legacyV3.size() - 20, 20);
+    oldFooter.writeU64(engine.computeStateDigest());
+    oldFooter.writeU64(risk.computeDigest());
+    oldFooter.writeU32(Crc32C::compute(legacyV3.data(), legacyV3.size() - 4));
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(legacyV3.data()),
+                  static_cast<std::streamsize>(legacyV3.size()));
+        TEST_ASSERT(out.good());
+    }
+    MatchingEngine compatible(cfg);
+    RiskEngine compatibleRisk;
+    SnapshotReader oldReader(path);
+    TEST_ASSERT(oldReader.read(compatible, compatibleRisk));
+    TEST_ASSERT(compatible.computeSnapshotDigestV4() == engine.computeSnapshotDigestV4());
+    TEST_ASSERT(compatible.clock().now() == 100);
     std::filesystem::remove(path);
 }
 
@@ -207,5 +296,6 @@ int runSnapshotTests() {
     testSnapshotNonExistentFile();
     testSnapshotReconstructsPerInstrumentExposure();
     testInstrumentBoundDigest();
+    testSnapshotBindsPersistedOrderMetadata();
     return 0;
 }
