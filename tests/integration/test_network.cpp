@@ -699,8 +699,8 @@ void testFeedArbiterOverflowRecovery() {
     send(contiguous, 1);
     send(contiguous, 2);
     send(contiguous, 3);
-    const bool droppedInterval = contiguous.hasGap() && contiguous.gapStart() == 3 &&
-                                 contiguous.gapEnd() == 4;
+    const bool droppedInterval = contiguous.hasGap() && contiguous.gapStart() == 3;
+    const bool droppedEnd = contiguous.gapEnd() == 4;
     TEST_ASSERT(drain(contiguous) == std::vector<uint64_t>({1, 2}));
     send(contiguous, 3, 'B');
     const bool retransmission = contiguous.state() == FeedArbiter::State::Healthy &&
@@ -713,11 +713,11 @@ void testFeedArbiterOverflowRecovery() {
     send(separated, 5);
     send(separated, 1);
     TEST_ASSERT(drain(separated) == std::vector<uint64_t>({1, 2}));
-    const bool stillMissing = separated.hasGap() && separated.gapStart() == 3 &&
-                              separated.gapEnd() == 6;
+    const bool stillMissing = separated.hasGap() && separated.gapStart() == 3;
+    const bool missingEnd = separated.gapEnd() == 6;
     separated.applySnapshot(4);
-    const bool partialSnapshot = separated.hasGap() && separated.gapStart() == 5 &&
-                                 separated.gapEnd() == 6;
+    const bool partialSnapshot = separated.hasGap() && separated.gapStart() == 5;
+    const bool partialEnd = separated.gapEnd() == 6;
     send(separated, 5, 'B');
     const bool repaired = separated.state() == FeedArbiter::State::Healthy &&
                           drain(separated) == std::vector<uint64_t>({5});
@@ -727,17 +727,18 @@ void testFeedArbiterOverflowRecovery() {
     snapshot.setExpectedSeq(1);
     send(snapshot, 4);
     snapshot.applySnapshot(4);
-    const bool covered = snapshot.state() == FeedArbiter::State::Healthy &&
-                         snapshot.nextExpectedSeq() == 5;
+    const bool covered = snapshot.state() == FeedArbiter::State::Healthy;
+    const bool coveredSeq = snapshot.nextExpectedSeq() == 5;
     send(snapshot, 9);
     snapshot.applySnapshot(0, 2);
-    const bool newSession = snapshot.state() == FeedArbiter::State::Healthy &&
-                            snapshot.nextExpectedSeq() == 1;
-    std::cout << "    Overflow controls: " << droppedInterval << " " << retransmission << " "
-              << stillMissing << " " << partialSnapshot << " " << repaired << " "
-              << covered << " " << newSession << std::endl;
-    TEST_ASSERT(droppedInterval && retransmission && stillMissing && partialSnapshot && repaired &&
-                covered && newSession);
+    const bool newSession = snapshot.state() == FeedArbiter::State::Healthy;
+    const bool sessionSeq = snapshot.nextExpectedSeq() == 1;
+    std::cout << "    Overflow controls: " << droppedInterval << " " << retransmission;
+    std::cout << " " << stillMissing << " " << partialSnapshot << " " << repaired;
+    std::cout << " " << covered << " " << newSession << std::endl;
+    TEST_ASSERT(droppedInterval && droppedEnd && retransmission);
+    TEST_ASSERT(stillMissing && missingEnd && partialSnapshot && partialEnd);
+    TEST_ASSERT(repaired && covered && coveredSeq && newSession && sessionSeq);
 }
 
 int runNetworkTests() {
