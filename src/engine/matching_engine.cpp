@@ -137,6 +137,12 @@ MatchingEngine::Result MatchingEngine::replaceOrder(ClientId clientId, OrderId o
     Result result;
     result.commandSeq = nextCommandSeq();
 
+    // Replacement can add exposure or trade; keep only cancellation available while halted.
+    if (killSwitchActive_) {
+        result.reason = RejectionReason::KillSwitchActive;
+        return result;
+    }
+
     auto it = books_.find(instrumentId);
     if (it == books_.end()) {
         result.reason = RejectionReason::UnknownInstrument;
