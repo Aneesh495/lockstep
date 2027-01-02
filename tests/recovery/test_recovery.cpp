@@ -559,7 +559,6 @@ void testSnapshotCorruptRejected() {
     std::cout << "  [PASS] Corrupt snapshot rejected\n";
 }
 
-
 void testAmbiguousPersistedOrderIdentity() {
     auto config = makeConfig();
     auto second = config.instruments.front();
@@ -582,8 +581,9 @@ void testAmbiguousPersistedOrderIdentity() {
         record.commandSeq = engine.currentCommandSeq();
         record.recordKind = static_cast<std::uint8_t>(lockstep::MessageType::NewOrder);
         record.payload.resize(sizeof(p));
-        TEST_ASSERT(lockstep::Codec::encodeNewOrder(p, record.payload.data(), record.payload.size()) ==
-                    record.payload.size());
+        auto size = record.payload.size();
+        auto bytes = lockstep::Codec::encodeNewOrder(p, record.payload.data(), size);
+        TEST_ASSERT(bytes == size);
         TEST_ASSERT(lockstep::RecoveryManager::applyRecord(engine, risk, record, error, &result));
         TEST_ASSERT(result.success);
     }
@@ -598,8 +598,9 @@ void testAmbiguousPersistedOrderIdentity() {
     record.commandSeq = engine.currentCommandSeq();
     record.recordKind = static_cast<std::uint8_t>(lockstep::MessageType::ReplaceOrder);
     record.payload.resize(sizeof(replace));
-    TEST_ASSERT(lockstep::Codec::encodeReplaceOrder(replace, record.payload.data(),
-                                                   record.payload.size()) == record.payload.size());
+    auto size = record.payload.size();
+    auto bytes = lockstep::Codec::encodeReplaceOrder(replace, record.payload.data(), size);
+    TEST_ASSERT(bytes == size);
     TEST_ASSERT(lockstep::RecoveryManager::applyRecord(engine, risk, record, error, &result));
     TEST_ASSERT(!result.success && result.reason == lockstep::RejectionReason::InvalidMessage);
     TEST_ASSERT(engine.getBook(1)->findOrder(1, 42) && engine.getBook(2)->findOrder(1, 42));
