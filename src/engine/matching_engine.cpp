@@ -6,6 +6,8 @@ namespace lockstep {
 
 MatchingEngine::MatchingEngine(const Config& config) : config_(config) {
     for (const auto& instr : config.instruments) {
+        if (instr.id == INVALID_INSTRUMENT_ID)
+            throw std::invalid_argument("Reserved instrument identifier");
         if (instrumentConfigs_.contains(instr.id) || instr.maxOrdersPerLevel == 0 ||
             instr.maxPriceLevels == 0 ||
             static_cast<std::uint64_t>(instr.maxOrdersPerLevel) * instr.maxPriceLevels > 1000000)
